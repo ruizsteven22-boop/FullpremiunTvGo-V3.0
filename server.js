@@ -11,7 +11,7 @@ const { spawn } = require('child_process');
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 
-const SERVER_APP_VERSION = '5.0';
+const SERVER_APP_VERSION = '5.1';
 
 let ffmpegPath = null;
 try {
@@ -1995,15 +1995,18 @@ setInterval(() => {
   }
 }, 15000);
 
-function parseMaxSegmentIndexFromM3u8(m3u8Text) {
+function getMaxSegmentIndexInDir(dir) {
   let maxIdx = -1;
-  const matches = m3u8Text.match(/seg_(\d+)\.ts/g);
-  if (matches) {
-    for (const m of matches) {
-      const n = parseInt(m.replace(/\D+/g, ''), 10);
-      if (!Number.isNaN(n) && n > maxIdx) maxIdx = n;
+  try {
+    const files = fs.readdirSync(dir);
+    for (const f of files) {
+      const m = f.match(/^seg_(\d+)\.ts$/);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (!Number.isNaN(n) && n > maxIdx) maxIdx = n;
+      }
     }
-  }
+  } catch (_) {}
   return maxIdx;
 }
 
@@ -2087,7 +2090,9 @@ app.get('/api/hls/start', (req, res) => {
     proc: null,
     destroyUpstream: () => {},
     uRes: null,
-    pausedUpstream: false,
+    pausedByPacing: false,
+    stdinBackpressure: false,
+    bytesInWindow: 0,
     lastAccessAt: Date.now(),
     lastRequestedSeg: 0,
     latestWrittenSeg: -1,
@@ -2155,8 +2160,8 @@ app.get('/api/hls/start', (req, res) => {
       '-avoid_negative_ts', 'make_zero',
       '-f', 'hls',
       '-hls_time', '2',
-      '-hls_list_size', isLiveTarget ? '8' : '20',
-      '-hls_delete_threshold', isLiveTarget ? '6' : '10',
+      '-hls_list_size', isLiveTarget ? '12' : '25',
+      '-hls_delete_threshold', isLiveTarget ? '12' : '15',
       '-hls_flags', 'delete_segments+omit_endlist+temp_file',
       '-hls_segment_filename', segPattern,
       m3u8Path
@@ -2205,27 +2210,26 @@ app.get('/api/hls/start', (req, res) => {
     }
   };
 
+  const evaluateVodPacing = () => {
+    if (isLiveTarget || sess.cleaned) return;
+    const maxIdx = getMaxSegmentIndexInDir(dir);
+    if (maxIdx >= 0) sess.latestWrittenSeg = maxIdx;
+    const ahead = sess.latestWrittenSeg - sess.lastRequestedSeg;
+    if (ahead >= 8) {
+      sess.pausedByPacing = true;
+      if (sess.uRes) sess.uRes.pause();
+    } else {
+      sess.bytesInWindow = 0;
+      sess.pausedByPacing = false;
+      if (sess.uRes && !sess.stdinBackpressure) {
+        sess.uRes.resume();
+      }
+    }
+  };
+
   const startVodPacing = () => {
     if (isLiveTarget || sess.pacingTimer) return;
-    sess.pacingTimer = setInterval(() => {
-      if (sess.cleaned) return;
-      try {
-        if (!fs.existsSync(m3u8Path)) return;
-        const txt = fs.readFileSync(m3u8Path, 'utf8');
-        const maxIdx = parseMaxSegmentIndexFromM3u8(txt);
-        if (maxIdx >= 0) sess.latestWrittenSeg = maxIdx;
-        const ahead = sess.latestWrittenSeg - sess.lastRequestedSeg;
-        if (sess.uRes) {
-          if (ahead >= 8 && !sess.pausedUpstream) {
-            sess.uRes.pause();
-            sess.pausedUpstream = true;
-          } else if (ahead < 5 && sess.pausedUpstream) {
-            sess.uRes.resume();
-            sess.pausedUpstream = false;
-          }
-        }
-      } catch (_) {}
-    }, 500);
+    sess.pacingTimer = setInterval(evaluateVodPacing, 120);
   };
 
   req.on('close', () => {
@@ -2245,6 +2249,7 @@ app.get('/api/hls/start', (req, res) => {
       const initialChunks = [];
       let initialBytes = 0;
       const MAX_INITIAL_BYTES = 4 * 1024 * 1024;
+      const VOD_BURST_BYTES = 1500000;
       let currentTranscode = initialTranscodeVideo;
       let currentNoAudio = initialDisableAudio;
 
@@ -2256,11 +2261,60 @@ app.get('/api/hls/start', (req, res) => {
         } catch (_) {}
       };
 
+      const attachControlledFeeder = (upstreamRes, targetProc) => {
+        if (sess.cleaned || !targetProc) return;
+        if (isLiveTarget) {
+          upstreamRes.pipe(targetProc.stdin);
+          upstreamRes.resume();
+          return;
+        }
+
+        sess.pausedByPacing = false;
+        sess.stdinBackpressure = false;
+        sess.bytesInWindow = 0;
+
+        upstreamRes.on('data', (chunk) => {
+          if (sess.cleaned || sess.proc !== targetProc || !targetProc.stdin.writable) return;
+          const ok = targetProc.stdin.write(chunk);
+          sess.bytesInWindow += chunk.length;
+          if (!ok) {
+            sess.stdinBackpressure = true;
+            upstreamRes.pause();
+          }
+          if (sess.bytesInWindow >= VOD_BURST_BYTES) {
+            sess.pausedByPacing = true;
+            upstreamRes.pause();
+          }
+        });
+
+        targetProc.stdin.on('drain', () => {
+          sess.stdinBackpressure = false;
+          if (!sess.cleaned && !sess.pausedByPacing && sess.uRes === upstreamRes) {
+            upstreamRes.resume();
+          }
+        });
+
+        upstreamRes.on('end', () => {
+          if (sess.proc === targetProc && targetProc.stdin.writable) {
+            try { targetProc.stdin.end(); } catch (_) {}
+          }
+        });
+
+        const maxIdx = getMaxSegmentIndexInDir(dir);
+        if (maxIdx >= 0) sess.latestWrittenSeg = maxIdx;
+        if ((sess.latestWrittenSeg - sess.lastRequestedSeg) >= 8) {
+          sess.pausedByPacing = true;
+          upstreamRes.pause();
+        } else {
+          upstreamRes.resume();
+        }
+      };
+
       const lockStreamToProc = (targetProc) => {
         if (lockedIn || sess.cleaned) return;
         lockedIn = true;
         uRes.removeListener('data', onInitialData);
-        uRes.pipe(targetProc.stdin);
+        attachControlledFeeder(uRes, targetProc);
         startVodPacing();
       };
 
@@ -2272,6 +2326,7 @@ app.get('/api/hls/start', (req, res) => {
         sess.finalTranscode = nextTranscode;
         uRes.removeListener('data', onInitialData);
         try { uRes.unpipe(); } catch (_) {}
+        uRes.pause();
         if (sess.proc) {
           try { sess.proc.kill('SIGKILL'); } catch (_) {}
           sess.proc = null;
@@ -2285,7 +2340,7 @@ app.get('/api/hls/start', (req, res) => {
               if (p2.stdin.writable) p2.stdin.write(c);
             }
             initialChunks.length = 0;
-            uRes.pipe(p2.stdin);
+            attachControlledFeeder(uRes, p2);
             lockedIn = true;
             startVodPacing();
           }
@@ -2299,7 +2354,7 @@ app.get('/api/hls/start', (req, res) => {
             sess.uRes = uRes2;
             const p2 = startProc(nextTranscode, nextNoAudio, true);
             if (p2) {
-              uRes2.pipe(p2.stdin);
+              attachControlledFeeder(uRes2, p2);
               lockedIn = true;
               startVodPacing();
             }
@@ -2386,12 +2441,15 @@ app.get('/api/hls/start', (req, res) => {
         if (sess.proc && sess.proc.stdin.writable) {
           sess.proc.stdin.write(chunk);
         }
+        if (!isLiveTarget && initialBytes >= 2500000) {
+          uRes.pause();
+        }
       };
 
       const p1 = startProc(currentTranscode, currentNoAudio, currentTranscode && currentNoAudio);
       if (currentTranscode && currentNoAudio && p1) {
         lockedIn = true;
-        uRes.pipe(p1.stdin);
+        attachControlledFeeder(uRes, p1);
         startVodPacing();
       } else {
         uRes.on('data', onInitialData);
@@ -2407,7 +2465,7 @@ app.get('/api/hls/start', (req, res) => {
       }
 
       uRes.on('end', () => {
-        if (sess.proc && sess.proc.stdin.writable) {
+        if (!lockedIn && sess.proc && sess.proc.stdin.writable) {
           try { sess.proc.stdin.end(); } catch (_) {}
         }
       });
@@ -2498,9 +2556,12 @@ app.get('/api/hls/:sessionId/:file', (req, res) => {
     const segNum = parseInt(file.replace(/\D+/g, ''), 10);
     if (!Number.isNaN(segNum) && segNum > sess.lastRequestedSeg) {
       sess.lastRequestedSeg = segNum;
-      if (!sess.isLive && sess.uRes && sess.pausedUpstream && (sess.latestWrittenSeg - sess.lastRequestedSeg < 8)) {
-        sess.uRes.resume();
-        sess.pausedUpstream = false;
+      if (!sess.isLive && (sess.latestWrittenSeg - sess.lastRequestedSeg < 8)) {
+        sess.bytesInWindow = 0;
+        sess.pausedByPacing = false;
+        if (sess.uRes && !sess.stdinBackpressure) {
+          sess.uRes.resume();
+        }
       }
     }
   }

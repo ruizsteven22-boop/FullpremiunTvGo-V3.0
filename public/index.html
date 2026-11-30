@@ -363,7 +363,7 @@
         }
       };
 
-      const APP_VERSION = '5.2';
+      const APP_VERSION = '5.3';
       const connectingRef = useRef(false);
 
       const fetchJsonViaProxy = async (actionUrl, retries = 2) => {
@@ -904,7 +904,7 @@
                     Full Premium <span className="text-cyan-300">TvGo</span>
                   </span>
                   <span className="px-1.5 py-0.2 rounded bg-cyan-500/20 border border-cyan-400/40 text-[9px] font-mono font-black text-cyan-300">
-                    v5.2
+                    v5.3
                   </span>
                   {auth && (
                     <span className="text-slate-400 text-xs font-semibold hidden sm:inline">
@@ -1742,7 +1742,7 @@
                 backBufferLength: 6,
                 ...(isLive
                   ? { liveSyncDurationCount: 2, liveMaxLatencyDurationCount: 8, startPosition: -1 }
-                  : { liveMaxLatencyDurationCount: Infinity, maxLiveSyncPlaybackRate: 1, startPosition: 0 })
+                  : { liveSyncDurationCount: 3, liveMaxLatencyDurationCount: Infinity, maxLiveSyncPlaybackRate: 1, startPosition: 0 })
               });
 
               hlsRef.current = hls;

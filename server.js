@@ -11,7 +11,7 @@ const { spawn } = require('child_process');
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 
-const SERVER_APP_VERSION = '5.2';
+const SERVER_APP_VERSION = '5.3';
 
 let ffmpegPath = null;
 try {
@@ -1669,6 +1669,7 @@ app.get('/api/media/stream', (req, res) => {
   const cachedMeta = mediaTracksCache.get(targetUrl);
   const cachedNeedsTranscode = Boolean(
     cachedMeta && cachedMeta.ok && (
+      cachedMeta.forceTranscode ||
       (cachedMeta.videoCodec && cachedMeta.videoCodec !== 'h264') ||
       cachedMeta.is10Bit ||
       cachedMeta.videoWidth > 1920
@@ -2069,6 +2070,7 @@ app.get('/api/hls/start', (req, res) => {
   const cachedMeta = mediaTracksCache.get(targetUrl);
   const cachedNeedsTranscode = Boolean(
     cachedMeta && cachedMeta.ok && (
+      cachedMeta.forceTranscode ||
       (cachedMeta.videoCodec && cachedMeta.videoCodec !== 'h264') ||
       cachedMeta.is10Bit ||
       cachedMeta.videoWidth > 1920
@@ -2452,13 +2454,17 @@ app.get('/api/hls/start', (req, res) => {
         uRes.on('data', onInitialData);
       }
 
-      if (isLiveTarget && !currentTranscode) {
+      if (!currentTranscode) {
         sess.gopTimer = setTimeout(() => {
           if (sess.cleaned || responded || switched || currentTranscode) return;
           if (!listReadyHlsSegments(dir, m3u8Path)) {
+            const existingMeta = mediaTracksCache.get(targetUrl);
+            if (existingMeta && existingMeta.ok) {
+              existingMeta.forceTranscode = true;
+            }
             triggerFallbackProc(true, currentNoAudio);
           }
-        }, 3800);
+        }, 4000);
       }
 
       uRes.on('end', () => {

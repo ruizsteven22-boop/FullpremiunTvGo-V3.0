@@ -11,7 +11,7 @@ const { spawn } = require('child_process');
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 
-const SERVER_APP_VERSION = '5.1';
+const SERVER_APP_VERSION = '5.2';
 
 let ffmpegPath = null;
 try {
@@ -2440,9 +2440,6 @@ app.get('/api/hls/start', (req, res) => {
         }
         if (sess.proc && sess.proc.stdin.writable) {
           sess.proc.stdin.write(chunk);
-        }
-        if (!isLiveTarget && initialBytes >= 2500000) {
-          uRes.pause();
         }
       };
 

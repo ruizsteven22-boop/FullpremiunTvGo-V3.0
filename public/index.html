@@ -363,7 +363,7 @@
         }
       };
 
-      const APP_VERSION = '4.9';
+      const APP_VERSION = '5.0';
       const connectingRef = useRef(false);
 
       const fetchJsonViaProxy = async (actionUrl, retries = 2) => {
@@ -904,7 +904,7 @@
                     Full Premium <span className="text-cyan-300">TvGo</span>
                   </span>
                   <span className="px-1.5 py-0.2 rounded bg-cyan-500/20 border border-cyan-400/40 text-[9px] font-mono font-black text-cyan-300">
-                    v4.9
+                    v5.0
                   </span>
                   {auth && (
                     <span className="text-slate-400 text-xs font-semibold hidden sm:inline">
@@ -1577,28 +1577,26 @@
       );
     }
 
-    // REPRODUCTOR UNIVERSAL SMART TV v4.9 (MPEG-TS AUTO-ADAPTATIVO EN SERVIDOR + MSE MPEGTS.JS PARA VIVO, CINE Y SERIES)
+    // REPRODUCTOR UNIVERSAL SMART TV v5.0 (SERVIDOR HLS ON-DEMAND + HLS.JS SIN WORKER + FALLBACK NATIVO)
     const BLACK_POSTER = 'data:image/gif;base64,R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs=';
-    const liveTranscodeIds = new Set();
 
     function VideoPlayer({ item, isLiveMode, deviceId }) {
       const videoRef = useRef(null);
-      const playerRef = useRef(null);
       const hlsRef = useRef(null);
-      const fallbackTimerRef = useRef(null);
-      const minRequiredModeRef = useRef('DIRECT');
-      const videoCodecRef = useRef('h264');
+      const abortRef = useRef(null);
+      const hlsSessionRef = useRef('');
       const playIdRef = useRef('');
+      const nativeFallbackRef = useRef(false);
 
       const [status, setStatus] = useState('IDLE');
+      const [statusNote, setStatusNote] = useState('Conectando señal...');
+      const [errorDetail, setErrorDetail] = useState('');
       const [needsUnmute, setNeedsUnmute] = useState(false);
       const [audioTracks, setAudioTracks] = useState([]);
       const [selectedAudioTrack, setSelectedAudioTrack] = useState(0);
       const [useFhdCompat, setUseFhdCompat] = useState(true);
-      // vodMode: 'DIRECT' (/proxy MP4 nativo) | 'REMUX' (Fragmented MP4 -c:v copy -c:a aac nativo en <video>) | 'TRANSCODE' (Fragmented MP4 H.264 + AAC)
-      const [vodMode, setVodMode] = useState('DIRECT');
-      // liveModeType: 'DIRECT_TS' (mpegts.js directo con enableStashBuffer:false) | 'FFMPEG_TS' (FFmpeg H264+AAC MPEG-TS fallback)
-      const [liveModeType, setLiveModeType] = useState('DIRECT_TS');
+      const [forceTranscode, setForceTranscode] = useState(false);
+      const [reloadNonce, setReloadNonce] = useState(0);
 
       const activeStreamUrl = useMemo(() => {
         if (!item?.streamUrl) return '';
@@ -1606,20 +1604,15 @@
         return item.streamUrl;
       }, [item, useFhdCompat]);
 
-      const nudgeTimerRef = useRef(null);
-
       const cleanup = () => {
-        const oldPlayId = playIdRef.current;
-        if (oldPlayId && deviceId) {
-          fetch(`/api/media/stop?deviceId=${encodeURIComponent(deviceId)}&playId=${encodeURIComponent(oldPlayId)}`).catch(() => {});
+        if (abortRef.current) {
+          try { abortRef.current.abort(); } catch (_) {}
+          abortRef.current = null;
         }
-        if (fallbackTimerRef.current) {
-          clearTimeout(fallbackTimerRef.current);
-          fallbackTimerRef.current = null;
-        }
-        if (nudgeTimerRef.current) {
-          clearInterval(nudgeTimerRef.current);
-          nudgeTimerRef.current = null;
+        const activeSid = hlsSessionRef.current;
+        if (activeSid) {
+          hlsSessionRef.current = '';
+          fetch(`/api/hls/stop?sessionId=${encodeURIComponent(activeSid)}`).catch(() => {});
         }
         if (hlsRef.current) {
           try {
@@ -1628,15 +1621,6 @@
             hlsRef.current.destroy();
           } catch (_) {}
           hlsRef.current = null;
-        }
-        if (playerRef.current) {
-          try {
-            playerRef.current.pause();
-            playerRef.current.unload();
-            playerRef.current.detachMediaElement();
-            playerRef.current.destroy();
-          } catch (_) {}
-          playerRef.current = null;
         }
         if (videoRef.current) {
           try {
@@ -1647,308 +1631,205 @@
         }
       };
 
-      const attemptPlay = (target, video) => {
-        const p = target.play();
+      const attemptPlay = (video) => {
+        if (!video) return;
+        const p = video.play();
         if (p && p.then) {
           p.then(() => {
             setStatus('PLAYING');
-          }).catch(() => {
-            video.muted = true;
-            setNeedsUnmute(true);
-            const p2 = target.play();
-            if (p2 && p2.then) {
-              p2.then(() => setStatus('PLAYING')).catch(() => {});
-            }
-          });
-        }
-      };
-
-      const attachMpegtsPlayer = (streamUrl, onFatalError) => {
-        const video = videoRef.current;
-        if (!video || !window.mpegts || !window.mpegts.isSupported()) return false;
-        try {
-          const player = window.mpegts.createPlayer({
-            type: 'mse',
-            isLive: true,
-            url: streamUrl,
-            cors: true
-          }, {
-            enableWorker: true,
-            lazyLoad: false,
-            enableStashBuffer: false,
-            liveBufferLatencyChasing: false,
-            autoCleanupSourceBuffer: true,
-            autoCleanupMaxBackwardDuration: 30,
-            autoCleanupMinBackwardDuration: 15
-          });
-
-          playerRef.current = player;
-          player.attachMediaElement(video);
-          player.load();
-          attemptPlay(player, video);
-
-          if (nudgeTimerRef.current) {
-            clearInterval(nudgeTimerRef.current);
-          }
-          nudgeTimerRef.current = setInterval(() => {
-            try {
-              if (!video || video.readyState >= 3 || video.buffered.length === 0) return;
-              const s = video.buffered.start(0);
-              const e = video.buffered.end(0);
-              if ((e - s) > 0.8 && video.currentTime <= s + 0.04) {
-                video.currentTime = s + 0.25;
-                attemptPlay(player, video);
+          }).catch((err) => {
+            if (err && err.name === 'NotAllowedError') {
+              video.muted = true;
+              setNeedsUnmute(true);
+              const p2 = video.play();
+              if (p2 && p2.then) {
+                p2.then(() => setStatus('PLAYING')).catch(() => {});
               }
-            } catch (_) {}
-          }, 1200);
-
-          player.on(window.mpegts.Events.ERROR, (errType) => {
-            if (video.currentTime > 0 && video.readyState >= 2) return;
-            if (typeof onFatalError === 'function') {
-              onFatalError(errType);
             }
           });
-          return true;
-        } catch (_) {
-          return false;
         }
       };
 
       useEffect(() => {
-        minRequiredModeRef.current = 'DIRECT';
-        videoCodecRef.current = 'h264';
+        setSelectedAudioTrack(0);
+        setForceTranscode(false);
+        setErrorDetail('');
+        nativeFallbackRef.current = false;
 
         if (!item?.streamUrl) {
           setAudioTracks([]);
-          setSelectedAudioTrack(0);
-          setVodMode('DIRECT');
-          setLiveModeType('DIRECT_TS');
           setStatus('IDLE');
           return;
         }
 
         const isDualTitle = /dual/i.test(item.title || '');
-        const targetUrlToPlay = (useFhdCompat && item.fhdStreamUrl) ? item.fhdStreamUrl : item.streamUrl;
-        const isAvi = item.ext === 'avi' || /\.avi(\?|$)/i.test(targetUrlToPlay);
-        const isMkv = item.ext === 'mkv' || /\.mkv(\?|$)/i.test(targetUrlToPlay);
-        const isUnlinked4k = (/4k|2160p/i.test(item.title || '') || /4k/i.test(item.categoryName || '')) && !(useFhdCompat && item.fhdStreamUrl);
-
-        setSelectedAudioTrack(0);
-
-        // Para TV en Vivo: iniciar en DIRECT_TS (configuración probada en Google TV) salvo que el canal ya haya requerido FFMPEG_TS
-        const initialLiveMode = liveTranscodeIds.has(item.id) ? 'FFMPEG_TS' : 'DIRECT_TS';
-        setLiveModeType(initialLiveMode);
-
-        // Para Cine y Series: archivos .mkv o DUAL inician inmediatamente en REMUX (Fragmented MP4 nativo)
-        const initialVodMode = (isAvi || isUnlinked4k)
-          ? 'TRANSCODE'
-          : (isMkv || isDualTitle)
-            ? 'REMUX'
-            : 'DIRECT';
-        minRequiredModeRef.current = initialVodMode;
-        setVodMode(initialVodMode);
-
-        if (!isLiveMode && item.type !== 'LIVE') {
-          if (isDualTitle) {
-            setAudioTracks([
-              { index: 0, label: 'Español / Latino (Pista 1)' },
-              { index: 1, label: 'Inglés / Original (Pista 2)' }
-            ]);
-          } else {
-            setAudioTracks([]);
-          }
-
-          let cancelled = false;
-          const probeTimer = setTimeout(() => {
-            fetch(`/api/media/tracks?url=${encodeURIComponent(targetUrlToPlay)}`)
-              .then(r => r.ok ? r.json() : null)
-              .then(data => {
-                if (cancelled || !data || !data.ok) return;
-                if (data.videoCodec) {
-                  videoCodecRef.current = data.videoCodec.toLowerCase();
-                }
-                if (Array.isArray(data.audioTracks) && data.audioTracks.length > 0) {
-                  setAudioTracks(data.audioTracks);
-                }
-                if (data.videoWidth > 1920) {
-                  minRequiredModeRef.current = 'TRANSCODE';
-                  setVodMode('TRANSCODE');
-                }
-              })
-              .catch(() => {});
-          }, 1200);
-
-          return () => {
-            cancelled = true;
-            clearTimeout(probeTimer);
-          };
+        if (!isLiveMode && item.type !== 'LIVE' && isDualTitle) {
+          setAudioTracks([
+            { index: 0, label: 'Español / Latino (Pista 1)' },
+            { index: 1, label: 'Inglés / Original (Pista 2)' }
+          ]);
         } else {
           setAudioTracks([]);
         }
       }, [item, useFhdCompat]);
 
-      const startPlayback = () => {
+      useEffect(() => {
         cleanup();
-        if (!activeStreamUrl || !videoRef.current) {
+        const video = videoRef.current;
+        if (!activeStreamUrl || !video) {
           setStatus('IDLE');
           return;
         }
+
+        const controller = new AbortController();
+        abortRef.current = controller;
+        nativeFallbackRef.current = false;
+
         const playId = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
         playIdRef.current = playId;
 
-        setStatus('LOADING');
-        setNeedsUnmute(false);
+        const targetUrlToPlay = activeStreamUrl;
+        const isAvi = item?.ext === 'avi' || /\.avi(\?|$)/i.test(targetUrlToPlay);
+        const isUnlinked4k = (/4k|2160p/i.test(item?.title || '') || /4k/i.test(item?.categoryName || '')) && !(useFhdCompat && item?.fhdStreamUrl);
+        const needsTranscode = Boolean(forceTranscode || isAvi || isUnlinked4k);
 
-        const video = videoRef.current;
+        setStatus('LOADING');
+        setErrorDetail('');
+        setNeedsUnmute(false);
+        setStatusNote(needsTranscode ? 'Optimizando video para tu Smart TV...' : 'Conectando señal...');
+
         video.muted = false;
         video.volume = 1.0;
 
-        const sessionQuery = `&deviceId=${encodeURIComponent(deviceId || '')}&playId=${encodeURIComponent(playId)}`;
-        const directProxyUrl = `${window.location.origin}/proxy?url=${encodeURIComponent(activeStreamUrl)}`;
-
-        // 1. MODO TV EN VIVO (LIVE)
-        if (isLiveMode || item.type === 'LIVE') {
-          const isHlsStream = /\.m3u8(\?|$)/i.test(activeStreamUrl);
-          if (isHlsStream && window.Hls && window.Hls.isSupported()) {
-            try {
-              const hls = new window.Hls({
-                enableWorker: true,
-                lowLatencyMode: true,
-                maxBufferLength: 20,
-                maxMaxBufferLength: 30,
-                backBufferLength: 10
-              });
-              hlsRef.current = hls;
-              hls.loadSource(directProxyUrl);
-              hls.attachMedia(video);
-              hls.on(window.Hls.Events.MANIFEST_PARSED, () => attemptPlay(video, video));
-              hls.on(window.Hls.Events.ERROR, (_, data) => {
-                if (data && data.fatal) setStatus('ERROR');
-              });
-              return;
-            } catch (_) {}
-          }
-
-          const liveStreamUrl = `${window.location.origin}/api/media/stream?format=mpegts&url=${encodeURIComponent(activeStreamUrl)}${liveModeType === 'FFMPEG_TS' ? '&transcodeVideo=1' : ''}${sessionQuery}`;
-
-          const attached = attachMpegtsPlayer(
-            liveStreamUrl,
-            (errType) => {
-              if (liveModeType === 'DIRECT_TS') {
-                if (item?.id) liveTranscodeIds.add(item.id);
-                setLiveModeType('FFMPEG_TS');
-              } else if (errType === window.mpegts?.ErrorTypes?.NETWORK_ERROR) {
-                setStatus('ERROR');
-              }
-            }
-          );
-
-          if (attached) {
-            if (liveModeType === 'DIRECT_TS') {
-              fallbackTimerRef.current = setTimeout(() => {
-                if (videoRef.current && videoRef.current.readyState < 2 && videoRef.current.videoWidth === 0) {
-                  if (item?.id) liveTranscodeIds.add(item.id);
-                  setLiveModeType('FFMPEG_TS');
-                }
-              }, 9500);
-            }
-          } else {
-            video.src = liveStreamUrl;
-            video.load();
-            attemptPlay(video, video);
-          }
-          return;
+        const startParams = new URLSearchParams({
+          url: targetUrlToPlay,
+          audioTrack: String(selectedAudioTrack),
+          deviceId: deviceId || '',
+          playId
+        });
+        if (needsTranscode) {
+          startParams.set('transcodeVideo', '1');
         }
 
-        // 2. MODO CINE Y SERIES (MPEG-TS AUTO-ADAPTATIVO EN SERVIDOR CON MSE MPEGTS.JS + FALLBACK DIRECTO MP4)
-        const shouldUseStream = vodMode === 'REMUX' || vodMode === 'TRANSCODE' || selectedAudioTrack > 0;
-        if (shouldUseStream) {
-          const needsVideoTranscode = vodMode === 'TRANSCODE';
-          const mpegtsVodUrl = `${window.location.origin}/api/media/stream?format=mpegts&url=${encodeURIComponent(activeStreamUrl)}&audioTrack=${selectedAudioTrack}${needsVideoTranscode ? '&transcodeVideo=1' : ''}${sessionQuery}`;
-
-          const attachedVod = attachMpegtsPlayer(mpegtsVodUrl, (errType) => {
-            if (vodMode === 'REMUX') {
-              setVodMode('TRANSCODE');
-            } else if (errType === window.mpegts?.ErrorTypes?.NETWORK_ERROR) {
-              setStatus('ERROR');
+        fetch(`/api/hls/start?${startParams.toString()}`, { signal: controller.signal })
+          .then(async (res) => {
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.ok || !data.playlistUrl) {
+              throw new Error(data.error || `HTTP ${res.status}`);
             }
+            return data;
+          })
+          .then((data) => {
+            if (controller.signal.aborted || !videoRef.current) return;
+
+            hlsSessionRef.current = data.sessionId || '';
+            if (!isLiveMode && item?.type !== 'LIVE' && Array.isArray(data.audioTracks) && data.audioTracks.length > 0) {
+              setAudioTracks(data.audioTracks);
+            }
+
+            const fullPlaylistUrl = window.location.origin + data.playlistUrl;
+            const isLive = Boolean(data.isLive || isLiveMode || item?.type === 'LIVE');
+
+            if (window.Hls && window.Hls.isSupported()) {
+              let netRetries = 0;
+              let mediaRetries = 0;
+              const hls = new window.Hls({
+                enableWorker: false,
+                lowLatencyMode: false,
+                maxBufferLength: 10,
+                maxMaxBufferLength: 16,
+                maxBufferSize: 15 * 1000 * 1000,
+                backBufferLength: 6,
+                liveSyncDurationCount: isLive ? 1 : 3,
+                liveMaxLatencyDurationCount: isLive ? 6 : 10,
+                startPosition: isLive ? -1 : 0
+              });
+
+              hlsRef.current = hls;
+              hls.loadSource(fullPlaylistUrl);
+              hls.attachMedia(video);
+
+              hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+                if (!controller.signal.aborted) {
+                  attemptPlay(video);
+                }
+              });
+
+              hls.on(window.Hls.Events.ERROR, (_, errData) => {
+                if (controller.signal.aborted || !errData || !errData.fatal) return;
+
+                if (errData.type === window.Hls.ErrorTypes.NETWORK_ERROR && netRetries < 2) {
+                  netRetries++;
+                  hls.startLoad();
+                  return;
+                }
+                if (errData.type === window.Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
+                  mediaRetries++;
+                  hls.recoverMediaError();
+                  return;
+                }
+
+                if (!needsTranscode) {
+                  try { hls.destroy(); } catch (_) {}
+                  hlsRef.current = null;
+                  setForceTranscode(true);
+                  return;
+                }
+
+                if (!nativeFallbackRef.current) {
+                  nativeFallbackRef.current = true;
+                  try { hls.destroy(); } catch (_) {}
+                  hlsRef.current = null;
+                  video.src = fullPlaylistUrl;
+                  video.load();
+                  attemptPlay(video);
+                  return;
+                }
+
+                setErrorDetail(errData.details || errData.type || 'Error HLS');
+                setStatus('ERROR');
+              });
+            } else {
+              video.src = fullPlaylistUrl;
+              video.load();
+              attemptPlay(video);
+            }
+          })
+          .catch((err) => {
+            if (controller.signal.aborted || (err && err.name === 'AbortError')) return;
+            if (!needsTranscode) {
+              setForceTranscode(true);
+              return;
+            }
+            setErrorDetail(err?.message || 'Error al iniciar transmisión');
+            setStatus('ERROR');
           });
 
-          if (!attachedVod) {
-            const fmp4Url = `${window.location.origin}/api/media/stream?format=mp4&url=${encodeURIComponent(activeStreamUrl)}&audioTrack=${selectedAudioTrack}${needsVideoTranscode ? '&transcodeVideo=1' : ''}${sessionQuery}`;
-            video.src = fmp4Url;
-            video.load();
-            attemptPlay(video, video);
-          }
-
-          if (!needsVideoTranscode) {
-            fallbackTimerRef.current = setTimeout(() => {
-              if (videoRef.current && videoRef.current.currentTime === 0 && videoRef.current.readyState < 2 && vodMode === 'REMUX') {
-                setVodMode('TRANSCODE');
-              }
-            }, 11000);
-          }
-          return;
-        }
-
-        // Modo DIRECT (/proxy con soporte Range nativo sólo para archivos MP4 estándar)
-        video.src = directProxyUrl;
-        video.load();
-        attemptPlay(video, video);
-
-        fallbackTimerRef.current = setTimeout(() => {
-          if (videoRef.current && videoRef.current.currentTime === 0 && videoRef.current.readyState < 2 && vodMode === 'DIRECT') {
-            setVodMode('REMUX');
-          }
-        }, 4500);
-      };
+        return () => {
+          cleanup();
+        };
+      }, [activeStreamUrl, selectedAudioTrack, forceTranscode, reloadNonce]);
 
       useEffect(() => {
         const video = videoRef.current;
         if (!video) return;
 
-        const handlePlaying = () => {
-          if (fallbackTimerRef.current) {
-            clearTimeout(fallbackTimerRef.current);
-            fallbackTimerRef.current = null;
-          }
-          setStatus('PLAYING');
-        };
+        const handlePlaying = () => setStatus('PLAYING');
         const handleLoadedData = () => {
-          if (video.readyState >= 2) {
-            if (fallbackTimerRef.current) {
-              clearTimeout(fallbackTimerRef.current);
-              fallbackTimerRef.current = null;
-            }
-            setStatus('PLAYING');
-          }
+          if (video.readyState >= 2) setStatus('PLAYING');
         };
         const handleTimeUpdate = () => {
           if (video.currentTime > 0 || video.readyState >= 2) {
-            if (fallbackTimerRef.current) {
-              clearTimeout(fallbackTimerRef.current);
-              fallbackTimerRef.current = null;
-            }
             setStatus((prev) => (prev === 'LOADING' ? 'PLAYING' : prev));
           }
         };
         const handleError = () => {
-          if (!video.getAttribute('src') && !playerRef.current) return;
-          if (isLiveMode || item?.type === 'LIVE') {
-            if (liveModeType === 'DIRECT_TS') {
-              if (item?.id) liveTranscodeIds.add(item.id);
-              setLiveModeType('FFMPEG_TS');
-            } else {
-              setStatus('ERROR');
-            }
+          if (hlsRef.current || !video.getAttribute('src')) return;
+          if (!forceTranscode) {
+            setForceTranscode(true);
           } else {
-            if (vodMode === 'DIRECT') {
-              setVodMode('REMUX');
-            } else if (vodMode === 'REMUX') {
-              setVodMode('TRANSCODE');
-            } else {
-              setStatus('ERROR');
-            }
+            setErrorDetail(video.error?.message || `MEDIA_ERR_${video.error?.code || 'UNKNOWN'}`);
+            setStatus('ERROR');
           }
         };
 
@@ -1971,22 +1852,10 @@
           window.removeEventListener('pagehide', handleUnload);
           window.removeEventListener('beforeunload', handleUnload);
         };
-      }, [item, vodMode, liveModeType]);
-
-      useEffect(() => {
-        startPlayback();
-        return () => cleanup();
-      }, [activeStreamUrl, vodMode, liveModeType, selectedAudioTrack]);
+      }, [item, forceTranscode]);
 
       const handleSelectAudioTrack = (idx) => {
         setSelectedAudioTrack(idx);
-        if (vodMode === 'TRANSCODE' || minRequiredModeRef.current === 'TRANSCODE') {
-          setVodMode('TRANSCODE');
-        } else if (idx > 0 || minRequiredModeRef.current === 'REMUX' || vodMode === 'REMUX') {
-          setVodMode('REMUX');
-        } else {
-          setVodMode('DIRECT');
-        }
       };
 
       const handleUnmute = () => {
@@ -2008,7 +1877,6 @@
                 controls={!isLiveMode}
                 playsInline
                 autoPlay
-                crossOrigin="anonymous"
                 className="w-full h-full object-contain cursor-pointer bg-black"
                 onClick={handleUnmute}
               />
@@ -2037,20 +1905,22 @@
                 <div className="absolute inset-0 bg-black/75 flex flex-col items-center justify-center pointer-events-none">
                   <div className="w-9 h-9 border-3 border-cyan-400 border-t-transparent rounded-full animate-spin mb-2"></div>
                   <span className="text-xs text-cyan-300 font-bold">
-                    {(liveModeType === 'FFMPEG_TS' || vodMode !== 'DIRECT') ? 'Adaptando señal para tu Smart TV...' : 'Conectando señal...'}
+                    {statusNote}
                   </span>
                 </div>
               )}
 
               {item && status === 'ERROR' && (
-                <div className="absolute inset-0 bg-black/90 flex flex-col items-center justify-center p-4 text-center space-y-2.5 z-10">
+                <div className="absolute inset-0 bg-black/90 flex flex-col items-center justify-center p-4 text-center space-y-2 z-10">
                   <p className="text-amber-400 font-bold text-xs">Señal temporalmente no disponible</p>
-                  <div className="flex items-center gap-2">
+                  {errorDetail && (
+                    <p className="text-[10px] text-slate-400 font-mono max-w-xs truncate">{errorDetail}</p>
+                  )}
+                  <div className="flex items-center gap-2 pt-1">
                     <button
                       onClick={() => {
-                        if (isLiveMode || item?.type === 'LIVE') setLiveModeType('FFMPEG_TS');
-                        else setVodMode('TRANSCODE');
-                        startPlayback();
+                        setForceTranscode(true);
+                        setReloadNonce((n) => n + 1);
                       }}
                       className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-black shadow-xl"
                     >

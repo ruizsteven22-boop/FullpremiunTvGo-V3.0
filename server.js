@@ -11,7 +11,7 @@ const { spawn } = require('child_process');
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 
-const SERVER_APP_VERSION = '4.9';
+const SERVER_APP_VERSION = '5.0';
 
 let ffmpegPath = null;
 try {
@@ -1832,10 +1832,11 @@ app.get('/api/media/stream', (req, res) => {
           }
         };
 
-        child.stdout.on('data', (chunk) => {
+        child.stdout.once('data', (firstChunk) => {
           if (closed) return;
           if (!lockedIn) lockStreamToProc(child);
-          res.write(chunk);
+          res.write(firstChunk);
+          child.stdout.pipe(res, { end: false });
         });
 
         child.stderr.on('data', (chunk) => {
@@ -1936,6 +1937,602 @@ app.get('/api/media/stream', (req, res) => {
     cleanupAll();
     try { res.end(); } catch (_) {}
   });
+});
+
+// 9E. MOTOR HLS UNIVERSAL ON-DEMAND (SEGMENTOS DE 2s PARA GOOGLE TV, SAMSUNG TIZEN, LG WEBOS Y DESKTOP)
+function initHlsRootDir() {
+  const candidates = [
+    path.join(os.tmpdir(), 'tvgo-hls'),
+    path.join(DATA_DIR, 'hls-tmp')
+  ];
+  for (const dir of candidates) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.mkdirSync(dir, { recursive: true });
+      return dir;
+    } catch (_) {}
+  }
+  return path.join(DATA_DIR, 'hls-tmp');
+}
+
+const HLS_ROOT_DIR = initHlsRootDir();
+const hlsSessions = new Map();
+
+function destroyHlsSession(sessionId) {
+  const sess = hlsSessions.get(sessionId);
+  if (!sess) return;
+  sess.cleaned = true;
+  hlsSessions.delete(sessionId);
+  if (sess.pacingTimer) {
+    clearInterval(sess.pacingTimer);
+    sess.pacingTimer = null;
+  }
+  if (sess.gopTimer) {
+    clearTimeout(sess.gopTimer);
+    sess.gopTimer = null;
+  }
+  try {
+    if (sess.unregisterSession) sess.unregisterSession();
+  } catch (_) {}
+  try {
+    if (sess.destroyUpstream) sess.destroyUpstream();
+  } catch (_) {}
+  if (sess.proc) {
+    try { sess.proc.kill('SIGKILL'); } catch (_) {}
+    sess.proc = null;
+  }
+  try {
+    fs.rmSync(sess.dir, { recursive: true, force: true });
+  } catch (_) {}
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [sid, sess] of hlsSessions.entries()) {
+    if ((now - sess.lastAccessAt) > 60000) {
+      destroyHlsSession(sid);
+    }
+  }
+}, 15000);
+
+function parseMaxSegmentIndexFromM3u8(m3u8Text) {
+  let maxIdx = -1;
+  const matches = m3u8Text.match(/seg_(\d+)\.ts/g);
+  if (matches) {
+    for (const m of matches) {
+      const n = parseInt(m.replace(/\D+/g, ''), 10);
+      if (!Number.isNaN(n) && n > maxIdx) maxIdx = n;
+    }
+  }
+  return maxIdx;
+}
+
+function listReadyHlsSegments(dir, m3u8Path) {
+  if (!fs.existsSync(m3u8Path)) return null;
+  try {
+    const txt = fs.readFileSync(m3u8Path, 'utf8');
+    const segMatch = txt.match(/seg_\d+\.ts/);
+    if (!segMatch) return null;
+    const segPath = path.join(dir, segMatch[0]);
+    if (!fs.existsSync(segPath)) return null;
+    const stat = fs.statSync(segPath);
+    if (stat.size <= 0) return null;
+    return txt;
+  } catch (_) {
+    return null;
+  }
+}
+
+app.get('/api/hls/start', (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Headers', '*');
+
+  const targetUrl = (req.query.url || '').toString().trim();
+  const deviceId = (req.query.deviceId || '').toString().trim();
+  const playId = (req.query.playId || '').toString().trim();
+  const audioTrack = Math.max(0, parseInt(req.query.audioTrack || '0', 10) || 0);
+  const startSec = Math.max(0, parseFloat(req.query.start || '0') || 0);
+  const requestedTranscode = req.query.transcodeVideo === '1';
+
+  if (!targetUrl || !ffmpegPath) {
+    return res.status(400).json({ ok: false, error: 'Falta parámetro url o FFmpeg no disponible' });
+  }
+
+  let parsedTarget;
+  try {
+    parsedTarget = new URL(targetUrl);
+  } catch (_) {
+    return res.status(400).json({ ok: false, error: 'URL inválida' });
+  }
+  if (!['http:', 'https:'].includes(parsedTarget.protocol) || isPrivateOrBlockedHost(parsedTarget.hostname)) {
+    return res.status(403).json({ ok: false, error: 'Destino no permitido' });
+  }
+
+  const sessionId = `hls_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+  const dir = path.join(HLS_ROOT_DIR, sessionId);
+  const m3u8Path = path.join(dir, 'index.m3u8');
+  const segPattern = path.join(dir, 'seg_%05d.ts');
+
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch (e) {
+    return res.status(500).json({ ok: false, error: 'Error creando directorio temporal HLS: ' + e.message });
+  }
+
+  const isLiveTarget = targetUrl.includes('/live/') || /\.ts(\?|$)/i.test(targetUrl);
+  const probeSize = isLiveTarget ? '128000' : '2000000';
+  const analyzeDur = isLiveTarget ? '150000' : '500000';
+
+  const cachedMeta = mediaTracksCache.get(targetUrl);
+  const cachedNeedsTranscode = Boolean(
+    cachedMeta && cachedMeta.ok && (
+      (cachedMeta.videoCodec && cachedMeta.videoCodec !== 'h264') ||
+      cachedMeta.is10Bit ||
+      cachedMeta.videoWidth > 1920
+    )
+  );
+  const cachedNeedsNoAudio = Boolean(cachedMeta && cachedMeta.ok && cachedMeta.hasValidAudio === false);
+
+  const initialTranscodeVideo = requestedTranscode || cachedNeedsTranscode;
+  const initialDisableAudio = cachedNeedsNoAudio;
+
+  const sess = {
+    sessionId,
+    deviceId,
+    playId,
+    dir,
+    m3u8Path,
+    targetUrl,
+    isLive: isLiveTarget,
+    proc: null,
+    destroyUpstream: () => {},
+    uRes: null,
+    pausedUpstream: false,
+    lastAccessAt: Date.now(),
+    lastRequestedSeg: 0,
+    latestWrittenSeg: -1,
+    pacingTimer: null,
+    gopTimer: null,
+    unregisterSession: () => {},
+    cleaned: false,
+    finalTranscode: initialTranscodeVideo
+  };
+
+  hlsSessions.set(sessionId, sess);
+  if (deviceId) {
+    sess.unregisterSession = registerDeviceStream(deviceId, playId, () => destroyHlsSession(sessionId));
+  }
+
+  const buildHlsArgs = (transcodeVideo, disableAudio, useSeekUrl = false) => {
+    const args = ['-hide_banner', '-threads', '2', '-fflags', '+genpts+discardcorrupt'];
+    if (useSeekUrl) {
+      args.push(
+        '-user_agent', 'VLC/3.0.20 LibVLC/3.0.20',
+        '-probesize', '250000',
+        '-analyzeduration', '200000',
+        '-ss', String(startSec),
+        '-i', targetUrl
+      );
+    } else {
+      args.push(
+        '-probesize', probeSize,
+        '-analyzeduration', analyzeDur,
+        '-i', 'pipe:0'
+      );
+    }
+
+    args.push('-map', '0:V:0?');
+    if (disableAudio) {
+      args.push('-an');
+    } else {
+      args.push('-map', `0:a:${audioTrack}?`);
+    }
+    args.push('-sn');
+
+    if (transcodeVideo) {
+      args.push(
+        '-c:v', 'libx264',
+        '-threads', '2',
+        '-preset', 'ultrafast',
+        '-tune', 'zerolatency',
+        '-vf', isLiveTarget ? 'scale=960:-2,format=yuv420p' : 'scale=1280:-2,format=yuv420p',
+        '-g', '48',
+        '-keyint_min', '48',
+        '-sc_threshold', '0',
+        '-b:v', isLiveTarget ? '1600k' : '2000k',
+        '-maxrate', isLiveTarget ? '1900k' : '2300k',
+        '-bufsize', isLiveTarget ? '3800k' : '4600k'
+      );
+    } else {
+      args.push('-c:v', 'copy', '-bsf:v', 'h264_mp4toannexb');
+    }
+
+    if (!disableAudio) {
+      args.push('-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', isLiveTarget ? '128k' : '160k');
+    }
+
+    args.push(
+      '-avoid_negative_ts', 'make_zero',
+      '-f', 'hls',
+      '-hls_time', '2',
+      '-hls_list_size', isLiveTarget ? '8' : '20',
+      '-hls_delete_threshold', isLiveTarget ? '6' : '10',
+      '-hls_flags', 'delete_segments+omit_endlist+temp_file',
+      '-hls_segment_filename', segPattern,
+      m3u8Path
+    );
+    return args;
+  };
+
+  let responded = false;
+  let lockedIn = false;
+  let switched = false;
+  let pollTimer = null;
+  let timeoutTimer = null;
+
+  const finishError = (statusCode, msg) => {
+    if (responded) return;
+    responded = true;
+    if (pollTimer) clearInterval(pollTimer);
+    if (timeoutTimer) clearTimeout(timeoutTimer);
+    destroyHlsSession(sessionId);
+    if (!res.headersSent) {
+      res.status(statusCode).json({ ok: false, error: msg });
+    }
+  };
+
+  const finishSuccess = () => {
+    if (responded || sess.cleaned) return;
+    responded = true;
+    if (pollTimer) clearInterval(pollTimer);
+    if (timeoutTimer) clearTimeout(timeoutTimer);
+    if (sess.gopTimer) {
+      clearTimeout(sess.gopTimer);
+      sess.gopTimer = null;
+    }
+    sess.lastAccessAt = Date.now();
+    const meta = mediaTracksCache.get(targetUrl);
+    if (!res.headersSent) {
+      res.status(200).json({
+        ok: true,
+        sessionId,
+        playlistUrl: `/api/hls/${sessionId}/index.m3u8`,
+        isLive: isLiveTarget,
+        audioTracks: meta?.audioTracks || [],
+        videoCodec: meta?.videoCodec || '',
+        mode: sess.finalTranscode ? 'TRANSCODE' : 'REMUX'
+      });
+    }
+  };
+
+  const startVodPacing = () => {
+    if (isLiveTarget || sess.pacingTimer) return;
+    sess.pacingTimer = setInterval(() => {
+      if (sess.cleaned) return;
+      try {
+        if (!fs.existsSync(m3u8Path)) return;
+        const txt = fs.readFileSync(m3u8Path, 'utf8');
+        const maxIdx = parseMaxSegmentIndexFromM3u8(txt);
+        if (maxIdx >= 0) sess.latestWrittenSeg = maxIdx;
+        const ahead = sess.latestWrittenSeg - sess.lastRequestedSeg;
+        if (sess.uRes) {
+          if (ahead >= 8 && !sess.pausedUpstream) {
+            sess.uRes.pause();
+            sess.pausedUpstream = true;
+          } else if (ahead < 5 && sess.pausedUpstream) {
+            sess.uRes.resume();
+            sess.pausedUpstream = false;
+          }
+        }
+      } catch (_) {}
+    }, 500);
+  };
+
+  req.on('close', () => {
+    if (!responded) {
+      finishError(499, 'Cliente desconectado antes de iniciar HLS');
+    }
+  });
+
+  if (startSec <= 0) {
+    sess.destroyUpstream = openUpstreamStream(targetUrl, {}, (err, _uReq, uRes) => {
+      if (sess.cleaned) return;
+      if (err || !uRes || uRes.statusCode >= 400) {
+        return finishError(502, 'Archivo o señal de origen no disponible');
+      }
+
+      sess.uRes = uRes;
+      const initialChunks = [];
+      let initialBytes = 0;
+      const MAX_INITIAL_BYTES = 4 * 1024 * 1024;
+      let currentTranscode = initialTranscodeVideo;
+      let currentNoAudio = initialDisableAudio;
+
+      const clearDirFiles = () => {
+        try {
+          for (const f of fs.readdirSync(dir)) {
+            fs.rmSync(path.join(dir, f), { force: true });
+          }
+        } catch (_) {}
+      };
+
+      const lockStreamToProc = (targetProc) => {
+        if (lockedIn || sess.cleaned) return;
+        lockedIn = true;
+        uRes.removeListener('data', onInitialData);
+        uRes.pipe(targetProc.stdin);
+        startVodPacing();
+      };
+
+      const triggerFallbackProc = (nextTranscode, nextNoAudio) => {
+        if (sess.cleaned || switched) return;
+        switched = true;
+        currentTranscode = nextTranscode;
+        currentNoAudio = nextNoAudio;
+        sess.finalTranscode = nextTranscode;
+        uRes.removeListener('data', onInitialData);
+        try { uRes.unpipe(); } catch (_) {}
+        if (sess.proc) {
+          try { sess.proc.kill('SIGKILL'); } catch (_) {}
+          sess.proc = null;
+        }
+        clearDirFiles();
+
+        if (initialChunks.length > 0 && initialBytes < MAX_INITIAL_BYTES) {
+          const p2 = startProc(nextTranscode, nextNoAudio, true);
+          if (p2) {
+            for (const c of initialChunks) {
+              if (p2.stdin.writable) p2.stdin.write(c);
+            }
+            initialChunks.length = 0;
+            uRes.pipe(p2.stdin);
+            lockedIn = true;
+            startVodPacing();
+          }
+        } else {
+          initialChunks.length = 0;
+          try { sess.destroyUpstream(); } catch (_) {}
+          sess.destroyUpstream = openUpstreamStream(targetUrl, {}, (err2, _uReq2, uRes2) => {
+            if (sess.cleaned || err2 || !uRes2 || uRes2.statusCode >= 400) {
+              return finishError(502, 'Error al reabrir stream en modo compatible');
+            }
+            sess.uRes = uRes2;
+            const p2 = startProc(nextTranscode, nextNoAudio, true);
+            if (p2) {
+              uRes2.pipe(p2.stdin);
+              lockedIn = true;
+              startVodPacing();
+            }
+          });
+        }
+      };
+
+      const startProc = (transcodeVideo, disableAudio, isFallback = false) => {
+        if (sess.cleaned) return null;
+        const args = buildHlsArgs(transcodeVideo, disableAudio, false);
+        const child = spawn(ffmpegPath, args, { stdio: ['pipe', 'ignore', 'pipe'] });
+        child.stdin.on('error', () => {});
+        sess.proc = child;
+        sess.finalTranscode = transcodeVideo;
+
+        let stderrBuf = '';
+        let checked = false;
+
+        const evaluateHandoff = (fromClose = false) => {
+          if (sess.cleaned || isFallback || switched || checked) return;
+          if (!fromClose && !(
+            stderrBuf.includes('Stream mapping:') ||
+            stderrBuf.includes('Output #0') ||
+            stderrBuf.includes('not supported by the bitstream filter') ||
+            stderrBuf.includes('Error initializing filters') ||
+            stderrBuf.includes('Invalid data found')
+          )) {
+            return;
+          }
+          checked = true;
+
+          const parsedInfo = parseFfmpegStderrTracks(stderrBuf);
+          if (parsedInfo.ok) {
+            mediaTracksCache.set(targetUrl, parsedInfo);
+          }
+
+          const needV = !parsedInfo.videoCodec ||
+            parsedInfo.videoCodec !== 'h264' ||
+            parsedInfo.is10Bit ||
+            parsedInfo.videoWidth > 1920 ||
+            stderrBuf.includes('not supported by the bitstream filter');
+          const needNoA = !parsedInfo.hasValidAudio;
+          const forceLiveIdrTranscode = isLiveTarget && needNoA;
+
+          if ((needV && !transcodeVideo) || (needNoA && !disableAudio) || (forceLiveIdrTranscode && !transcodeVideo) || fromClose) {
+            triggerFallbackProc(
+              Boolean(needV || forceLiveIdrTranscode || fromClose || transcodeVideo),
+              Boolean(needNoA || disableAudio)
+            );
+          } else {
+            lockStreamToProc(child);
+          }
+        };
+
+        child.stderr.on('data', (chunk) => {
+          if (sess.cleaned || isFallback || switched) return;
+          if (stderrBuf.length < 24576) {
+            stderrBuf += chunk.toString();
+          }
+          evaluateHandoff(false);
+        });
+
+        child.on('error', () => {
+          if (!isFallback && !switched && !sess.cleaned) {
+            return evaluateHandoff(true);
+          }
+        });
+
+        child.on('close', () => {
+          if (!isFallback && !switched && !sess.cleaned) {
+            return evaluateHandoff(true);
+          }
+        });
+
+        return child;
+      };
+
+      const onInitialData = (chunk) => {
+        if (sess.cleaned || lockedIn || switched) return;
+        if (initialBytes < MAX_INITIAL_BYTES) {
+          initialChunks.push(chunk);
+          initialBytes += chunk.length;
+        }
+        if (sess.proc && sess.proc.stdin.writable) {
+          sess.proc.stdin.write(chunk);
+        }
+      };
+
+      const p1 = startProc(currentTranscode, currentNoAudio, currentTranscode && currentNoAudio);
+      if (currentTranscode && currentNoAudio && p1) {
+        lockedIn = true;
+        uRes.pipe(p1.stdin);
+        startVodPacing();
+      } else {
+        uRes.on('data', onInitialData);
+      }
+
+      if (isLiveTarget && !currentTranscode) {
+        sess.gopTimer = setTimeout(() => {
+          if (sess.cleaned || responded || switched || currentTranscode) return;
+          if (!listReadyHlsSegments(dir, m3u8Path)) {
+            triggerFallbackProc(true, currentNoAudio);
+          }
+        }, 3800);
+      }
+
+      uRes.on('end', () => {
+        if (sess.proc && sess.proc.stdin.writable) {
+          try { sess.proc.stdin.end(); } catch (_) {}
+        }
+      });
+
+      pollTimer = setInterval(() => {
+        if (sess.cleaned || responded) return;
+        if (lockedIn && listReadyHlsSegments(dir, m3u8Path)) {
+          initialChunks.length = 0;
+          finishSuccess();
+        }
+      }, 150);
+
+      timeoutTimer = setTimeout(() => {
+        if (!responded) {
+          finishError(502, 'Tiempo de espera agotado al preparar segmentos HLS');
+        }
+      }, 14000);
+    });
+    return;
+  }
+
+  // Modo seek (startSec > 0)
+  const seekProc = spawn(ffmpegPath, buildHlsArgs(initialTranscodeVideo, initialDisableAudio, true), {
+    stdio: ['ignore', 'ignore', 'pipe']
+  });
+  sess.proc = seekProc;
+  lockedIn = true;
+
+  let seekStderr = '';
+  let seekParsed = false;
+  seekProc.stderr.on('data', (chunk) => {
+    if (seekParsed) return;
+    seekStderr += chunk.toString();
+    if (seekStderr.includes('Output #0') || seekStderr.includes('Stream mapping:') || seekStderr.length > 16384) {
+      seekParsed = true;
+      const parsedInfo = parseFfmpegStderrTracks(seekStderr);
+      if (parsedInfo.ok) mediaTracksCache.set(targetUrl, parsedInfo);
+    }
+  });
+
+  pollTimer = setInterval(() => {
+    if (sess.cleaned || responded) return;
+    if (listReadyHlsSegments(dir, m3u8Path)) {
+      finishSuccess();
+    }
+  }, 150);
+
+  timeoutTimer = setTimeout(() => {
+    if (!responded) {
+      finishError(502, 'Tiempo de espera agotado al adelantar flujo HLS');
+    }
+  }, 14000);
+});
+
+app.get('/api/hls/stop', (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  const sessionId = (req.query.sessionId || '').toString().trim();
+  const deviceId = (req.query.deviceId || '').toString().trim();
+  const playId = (req.query.playId || '').toString().trim();
+  if (sessionId && /^[a-zA-Z0-9_-]+$/.test(sessionId)) {
+    destroyHlsSession(sessionId);
+  } else if (deviceId) {
+    stopDeviceStreams(deviceId, playId);
+  }
+  return res.status(200).json({ ok: true });
+});
+
+app.get('/api/hls/:sessionId/:file', (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Headers', '*');
+
+  const sessionId = (req.params.sessionId || '').toString().trim();
+  const file = path.basename((req.params.file || '').toString().trim());
+  if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) {
+    return res.status(400).type('text/plain').send('Sesión inválida');
+  }
+  if (file !== 'index.m3u8' && !/^seg_\d+\.ts$/.test(file)) {
+    return res.status(400).type('text/plain').send('Archivo HLS inválido');
+  }
+
+  const sess = hlsSessions.get(sessionId);
+  if (!sess || sess.cleaned) {
+    return res.status(404).type('text/plain').send('Sesión expirada');
+  }
+
+  sess.lastAccessAt = Date.now();
+  if (file.startsWith('seg_')) {
+    const segNum = parseInt(file.replace(/\D+/g, ''), 10);
+    if (!Number.isNaN(segNum) && segNum > sess.lastRequestedSeg) {
+      sess.lastRequestedSeg = segNum;
+      if (!sess.isLive && sess.uRes && sess.pausedUpstream && (sess.latestWrittenSeg - sess.lastRequestedSeg < 8)) {
+        sess.uRes.resume();
+        sess.pausedUpstream = false;
+      }
+    }
+  }
+
+  const fp = path.join(sess.dir, file);
+  if (!fs.existsSync(fp)) {
+    return res.status(404).type('text/plain').send('Segmento no encontrado');
+  }
+
+  let stat;
+  try {
+    stat = fs.statSync(fp);
+  } catch (_) {
+    return res.status(404).type('text/plain').send('Segmento no disponible');
+  }
+
+  const contentType = file.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t';
+  res.writeHead(200, {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Headers': '*',
+    'Content-Type': contentType,
+    'Content-Length': String(stat.size),
+    'Cache-Control': 'no-cache, no-store, must-revalidate',
+    'Pragma': 'no-cache',
+    'Expires': '0'
+  });
+
+  const rs = fs.createReadStream(fp);
+  rs.on('error', () => {
+    try { res.end(); } catch (_) {}
+  });
+  rs.pipe(res);
 });
 
 // Bloquear panel legado inseguro en public/

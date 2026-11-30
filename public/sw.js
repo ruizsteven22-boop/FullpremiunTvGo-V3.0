@@ -1,5 +1,5 @@
-// Service Worker v4.9 — Auto-limpieza de caché y recarga automática en Smart TV WebView
-const SW_VERSION = 'v4.9';
+// Service Worker v5.0 — Auto-limpieza de caché y recarga automática en Smart TV WebView
+const SW_VERSION = 'v5.0';
 
 self.addEventListener('install', () => {
   self.skipWaiting();

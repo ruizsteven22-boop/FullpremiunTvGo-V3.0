@@ -39,6 +39,12 @@
       outline-offset: -2px;
       box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.35) !important;
     }
+    :fullscreen, :-webkit-full-screen {
+      width: 100vw !important;
+      height: 100vh !important;
+      max-height: none !important;
+      max-width: none !important;
+    }
   </style>
 </head>
 <body class="bg-[#060811] text-slate-100 min-h-screen selection:bg-violet-600 selection:text-white antialiased">
@@ -128,21 +134,55 @@
 
       if (currentZone === 'player') {
         const playerList = getZoneFocusables('player');
-        const idx = playerList.indexOf(active);
-        if (direction === 37) { // Izquierda -> volver a canales
-          if (idx > 0) return focusElementSmooth(playerList[idx - 1]);
+        if (active && playerList.includes(active)) {
+          const cur = active.getBoundingClientRect();
+          const cx = cur.left + cur.width / 2;
+          const cy = cur.top + cur.height / 2;
+          let bestInPlayer = null;
+          let bestPlayerScore = Infinity;
+
+          for (const el of playerList) {
+            if (el === active) continue;
+            const r = el.getBoundingClientRect();
+            const ex = r.left + r.width / 2;
+            const ey = r.top + r.height / 2;
+            const dx = ex - cx;
+            const dy = ey - cy;
+
+            let valid = false;
+            let primary = 0;
+            let secondary = 0;
+
+            if (direction === 37 && dx < -4) { valid = true; primary = -dx; secondary = Math.abs(dy); }
+            else if (direction === 39 && dx > 4) { valid = true; primary = dx; secondary = Math.abs(dy); }
+            else if (direction === 38 && dy < -4) { valid = true; primary = -dy; secondary = Math.abs(dx); }
+            else if (direction === 40 && dy > 4) { valid = true; primary = dy; secondary = Math.abs(dx); }
+
+            if (!valid) continue;
+            const score = primary + secondary * 2.2;
+            if (score < bestPlayerScore) {
+              bestPlayerScore = score;
+              bestInPlayer = el;
+            }
+          }
+
+          if (bestInPlayer) {
+            return focusElementSmooth(bestInPlayer);
+          }
+        }
+
+        if (direction === 37) { // Izquierda desde borde -> volver a canales/títulos
           const chList = getZoneFocusables('channels');
           const activeCh = chList.find(el => el.getAttribute('data-active') === 'true') || chList.find(el => el.tagName !== 'INPUT') || chList[0];
           if (activeCh) return focusElementSmooth(activeCh);
           return false;
         }
-        if (direction === 39 && idx >= 0 && idx < playerList.length - 1) {
-          return focusElementSmooth(playerList[idx + 1]);
-        }
-        if (direction === 38) {
+        if (direction === 38) { // Arriba desde borde superior -> header
           const headerItems = getZoneFocusables('header');
           if (headerItems.length > 0) return focusElementSmooth(headerItems[0]);
+          return false;
         }
+        return false;
       }
 
       if (currentZone === 'header') {
@@ -323,6 +363,13 @@
       const [selectedSerieInfo, setSelectedSerieInfo] = useState(null);
       const [selectedSeason, setSelectedSeason] = useState('1');
       const [seriesLoading, setSeriesLoading] = useState(false);
+      const episodesListRef = useRef(null);
+
+      useEffect(() => {
+        if (episodesListRef.current) {
+          episodesListRef.current.scrollTop = 0;
+        }
+      }, [selectedSeason, selectedSerieInfo?.id]);
 
       const [activeItem, setActiveItem] = useState(null);
       const [focusedIndex, setFocusedIndex] = useState(0);
@@ -363,7 +410,7 @@
         }
       };
 
-      const APP_VERSION = '5.3';
+      const APP_VERSION = '5.4';
       const connectingRef = useRef(false);
 
       const fetchJsonViaProxy = async (actionUrl, retries = 2) => {
@@ -778,9 +825,14 @@
             }
             const episodesObj = data?.episodes || {};
             const epList = [];
-            const seasonKeys = Object.keys(episodesObj).sort((a, b) => Number(a) - Number(b));
+            const seasonKeys = Object.keys(episodesObj)
+              .filter((k) => Array.isArray(episodesObj[k]) && episodesObj[k].length > 0)
+              .sort((a, b) => Number(a) - Number(b));
             seasonKeys.forEach((seasonNum) => {
-              const seasonArr = episodesObj[seasonNum] || [];
+              const cleanSeason = String(seasonNum).trim();
+              const seasonArr = [...(episodesObj[seasonNum] || [])].sort(
+                (a, b) => Number(a.episode_num || 0) - Number(b.episode_num || 0)
+              );
               seasonArr.forEach((ep) => {
                 const ext = (ep.container_extension || 'mp4').toLowerCase();
                 const epNum = ep.episode_num || 1;
@@ -789,10 +841,10 @@
                   type: 'EPISODE',
                   id: `ep-${ep.id}`,
                   streamId: ep.id,
-                  seasonNum: String(seasonNum),
+                  seasonNum: cleanSeason,
                   episodeNum: epNum,
                   shortTitle: `E${epNum} · ${cleanEpTitle}`,
-                  title: `${item.title} - T${seasonNum}:E${epNum} - ${cleanEpTitle}`,
+                  title: `${item.title} - T${cleanSeason}:E${epNum} - ${cleanEpTitle}`,
                   ext,
                   streamUrl: `${activeServerHost}/series/${username}/${password}/${ep.id}.${ext}`
                 });
@@ -800,7 +852,7 @@
             });
             setSeriesEpisodes(epList);
             if (seasonKeys.length > 0) {
-              setSelectedSeason(String(seasonKeys[0]));
+              setSelectedSeason(String(seasonKeys[0]).trim());
             }
             if (epList.length > 0) {
               setActiveItem(epList[0]);
@@ -817,12 +869,21 @@
 
       const seriesSeasons = useMemo(() => {
         const set = new Set();
-        seriesEpisodes.forEach(ep => set.add(String(ep.seasonNum || '1')));
+        seriesEpisodes.forEach(ep => set.add(String(ep.seasonNum || '1').trim()));
         return Array.from(set).sort((a, b) => Number(a) - Number(b));
       }, [seriesEpisodes]);
 
+      const seasonCounts = useMemo(() => {
+        const counts = {};
+        seriesEpisodes.forEach((ep) => {
+          const s = String(ep.seasonNum || '1').trim();
+          counts[s] = (counts[s] || 0) + 1;
+        });
+        return counts;
+      }, [seriesEpisodes]);
+
       const currentSeasonEpisodes = useMemo(() => {
-        return seriesEpisodes.filter(ep => String(ep.seasonNum || '1') === String(selectedSeason));
+        return seriesEpisodes.filter(ep => String(ep.seasonNum || '1').trim() === String(selectedSeason).trim());
       }, [seriesEpisodes, selectedSeason]);
 
       const currentCatalog = useMemo(() => {
@@ -904,7 +965,7 @@
                     Full Premium <span className="text-cyan-300">TvGo</span>
                   </span>
                   <span className="px-1.5 py-0.2 rounded bg-cyan-500/20 border border-cyan-400/40 text-[9px] font-mono font-black text-cyan-300">
-                    v5.3
+                    v5.4
                   </span>
                   {auth && (
                     <span className="text-slate-400 text-xs font-semibold hidden sm:inline">
@@ -1429,7 +1490,9 @@
                 {/* COLUMNA 3: REPRODUCTOR DE CINE (CON CAMBIO DE AUDIO) O TEMPORADAS/CAPÍTULOS DE SERIES (42%) */}
                 <section
                   data-zone="player"
-                  className="col-span-5 h-full min-h-0 flex flex-col p-3 gap-2.5 bg-gradient-to-b from-[#0A2246]/70 to-[#061326]/90 overflow-y-auto"
+                  className={`col-span-5 h-full min-h-0 flex flex-col bg-gradient-to-b from-[#0A2246]/70 to-[#061326]/90 overflow-y-auto ${
+                    activeTab === 'SERIES' ? 'p-2 gap-1.5' : 'p-3 gap-2.5'
+                  }`}
                 >
                   {activeTab === 'MOVIES' ? (
                     <>
@@ -1468,14 +1531,14 @@
                   ) : (
                     /* PANEL DERECHO DE SERIES: MINIPANTALLA SIEMPRE VISIBLE ARRIBA + TEMPORADAS + CAPÍTULOS ABAJO */
                     <>
-                      <div className="space-y-1.5 shrink-0">
-                        <VideoPlayer item={activeItem} isLiveMode={false} deviceId={deviceId} />
+                      <div className="space-y-1 shrink-0">
+                        <VideoPlayer item={activeItem} isLiveMode={false} deviceId={deviceId} compact={true} />
                         {activeItem && activeItem.type === 'EPISODE' && (
-                          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-[#07152B]/90 border border-cyan-500/25">
-                            <span className="text-xs font-bold text-white truncate">▶ {activeItem.shortTitle || activeItem.title}</span>
+                          <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-xl bg-[#07152B]/90 border border-cyan-500/25">
+                            <span className="text-[11px] font-bold text-white truncate">▶ {activeItem.shortTitle || activeItem.title}</span>
                             <button
                               onClick={triggerVideoFullscreen}
-                              className="px-3 py-1 rounded-lg bg-gradient-to-r from-cyan-500 to-blue-600 text-slate-950 font-black text-xs shrink-0"
+                              className="px-2.5 py-0.5 rounded-lg bg-gradient-to-r from-cyan-500 to-blue-600 text-slate-950 font-black text-[11px] shrink-0"
                             >
                               ⛶ Agrandar Pantalla
                             </button>
@@ -1484,14 +1547,14 @@
                       </div>
 
                       {selectedSerieInfo ? (
-                        <div className="flex-1 min-h-0 flex flex-col bg-[#07152B]/90 border border-cyan-500/25 rounded-2xl p-2.5 gap-2">
-                          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-800/80 shrink-0">
+                        <div className="flex-1 min-h-[210px] flex flex-col bg-[#07152B]/90 border border-cyan-500/25 rounded-2xl p-2 gap-1.5">
+                          <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-800/80 shrink-0">
                             <div className="min-w-0">
                               <h3 className="text-xs sm:text-sm font-black text-white truncate">{selectedSerieInfo.title}</h3>
-                              <p className="text-[10px] text-cyan-300 font-semibold">
+                              <p className="text-[10px] text-cyan-300 font-semibold truncate">
                                 {seriesLoading
                                   ? 'Cargando temporadas y capítulos...'
-                                  : `${seriesSeasons.length} Temporada(s) · ${seriesEpisodes.length} Capítulos`}
+                                  : `${seriesSeasons.length} Temporada(s) · ${seriesEpisodes.length} Capítulos · Viendo T${selectedSeason} (${currentSeasonEpisodes.length})`}
                               </p>
                             </div>
                             <button
@@ -1510,20 +1573,24 @@
                                   key={sNum}
                                   data-active={String(selectedSeason) === String(sNum) ? 'true' : 'false'}
                                   onClick={() => setSelectedSeason(String(sNum))}
-                                  className={`px-3 py-1 rounded-lg text-xs font-bold whitespace-nowrap transition ${
+                                  className={`px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition ${
                                     String(selectedSeason) === String(sNum)
                                       ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black shadow'
                                       : 'bg-slate-900/90 text-slate-300 hover:bg-cyan-500/20'
                                   }`}
                                 >
-                                  Temporada {sNum}
+                                  Temporada {sNum} ({seasonCounts[sNum] || 0})
                                 </button>
                               ))}
                             </div>
                           )}
 
                           {/* LISTA DE CAPÍTULOS DE LA TEMPORADA */}
-                          <div className="flex-1 min-h-0 overflow-y-auto space-y-1 pr-0.5">
+                          <div
+                            ref={episodesListRef}
+                            data-role="episodes-list"
+                            className="flex-1 min-h-[135px] overflow-y-auto space-y-1 pr-1"
+                          >
                             {seriesLoading ? (
                               <div className="py-6 text-center text-xs text-cyan-300 font-bold">
                                 Cargando capítulos de la serie...
@@ -1580,7 +1647,7 @@
     // REPRODUCTOR UNIVERSAL SMART TV v5.0 (SERVIDOR HLS ON-DEMAND + HLS.JS SIN WORKER + FALLBACK NATIVO)
     const BLACK_POSTER = 'data:image/gif;base64,R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs=';
 
-    function VideoPlayer({ item, isLiveMode, deviceId }) {
+    function VideoPlayer({ item, isLiveMode, deviceId, compact = false }) {
       const videoRef = useRef(null);
       const hlsRef = useRef(null);
       const abortRef = useRef(null);
@@ -1868,9 +1935,9 @@
       };
 
       return (
-        <div className="space-y-2 w-full">
+        <div className={compact ? 'space-y-1.5 w-full' : 'space-y-2 w-full'}>
           <div className="bg-black rounded-2xl overflow-hidden shadow-2xl relative border border-cyan-500/25 w-full flex flex-col justify-center">
-            <div className="relative aspect-video bg-black flex items-center justify-center">
+            <div className={compact ? 'relative w-full h-[27vh] min-h-[135px] max-h-[215px] bg-black flex items-center justify-center' : 'relative aspect-video bg-black flex items-center justify-center'}>
               <video
                 ref={videoRef}
                 poster={BLACK_POSTER}
@@ -1934,8 +2001,8 @@
 
           {/* SELECTOR DE PISTA DE AUDIO (DUAL AUDIO / MULTI-IDIOMA) EN CINE Y SERIES */}
           {!isLiveMode && item && (audioTracks.length > 1 || /dual/i.test(item.title || '')) && (
-            <div className="px-3 py-2 rounded-xl bg-[#07152B]/90 border border-cyan-500/30 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] font-black text-cyan-300 flex items-center gap-1">
+            <div className={`rounded-xl bg-[#07152B]/90 border border-cyan-500/30 flex flex-wrap items-center justify-between ${compact ? 'px-2.5 py-1 gap-1.5' : 'px-3 py-2 gap-2'}`}>
+              <span className={`${compact ? 'text-[10px]' : 'text-[11px]'} font-black text-cyan-300 flex items-center gap-1`}>
                 🔊 Idioma / Audio:
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -1949,7 +2016,7 @@
                   <button
                     key={tr.index}
                     onClick={() => handleSelectAudioTrack(tr.index)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                    className={`rounded-lg font-bold transition ${compact ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-1 text-[11px]'} ${
                       selectedAudioTrack === tr.index
                         ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black shadow'
                         : 'bg-slate-900 text-slate-300 hover:bg-cyan-500/20'

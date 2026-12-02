@@ -555,7 +555,7 @@
           // 1. Cargar info de cuenta y categorías de las 3 secciones (En Vivo, Cine y Series)
           setLoadingStatus('Cargando categorías de TV, Cine y Series...');
           const [accountData, liveCats, vodCats, serCats] = await Promise.all([
-            fetchJsonViaProxy(baseApi).catch(() => null),
+            fetchJsonViaProxy(baseApi, 0).catch(() => null),
             fetchJsonViaProxy(`${baseApi}&action=get_live_categories`).catch(() => []),
             fetchJsonViaProxy(`${baseApi}&action=get_vod_categories`).catch(() => []),
             fetchJsonViaProxy(`${baseApi}&action=get_series_categories`).catch(() => [])

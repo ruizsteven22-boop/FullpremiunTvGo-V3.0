@@ -1104,6 +1104,7 @@ function openUpstreamStream(rootUrl, customHeaders = {}, onReady, attempt = 0) {
         return follow(nextUrl, redirectCount + 1);
       }
       if (resObj.statusCode >= 400 && attempt < 1) {
+        attempt++;
         resObj.resume();
         return setTimeout(() => {
           if (!aborted) follow(rootUrl, 0);

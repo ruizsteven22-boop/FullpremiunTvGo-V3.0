@@ -11,7 +11,7 @@ const { spawn } = require('child_process');
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 
-const SERVER_APP_VERSION = '5.4';
+const SERVER_APP_VERSION = '6.0';
 
 let ffmpegPath = null;
 try {
@@ -1339,6 +1339,12 @@ function parseFfmpegStderrTracks(stderrData) {
   let is10Bit = false;
   let hasIncompatibleSubs = false;
   let validAudioCount = 0;
+  let durationSec = 0;
+
+  const durM = stderrData.match(/Duration:\s*(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)/i);
+  if (durM) {
+    durationSec = (parseInt(durM[1], 10) * 3600) + (parseInt(durM[2], 10) * 60) + parseFloat(durM[3]);
+  }
 
   if (/hdmv_pgs_subtitle|dvd_subtitle|Could not find codec parameters for stream/i.test(stderrData)) {
     hasIncompatibleSubs = true;
@@ -1402,6 +1408,7 @@ function parseFfmpegStderrTracks(stderrData) {
     is10Bit,
     hasIncompatibleSubs,
     hasValidAudio: validAudioCount > 0,
+    durationSec,
     audioTracks: tracks
   };
 }
@@ -2207,6 +2214,8 @@ app.get('/api/hls/start', (req, res) => {
         isLive: isLiveTarget,
         audioTracks: meta?.audioTracks || [],
         videoCodec: meta?.videoCodec || '',
+        durationSec: meta?.durationSec || 0,
+        startSec,
         mode: sess.finalTranscode ? 'TRANSCODE' : 'REMUX'
       });
     }
@@ -2217,6 +2226,18 @@ app.get('/api/hls/start', (req, res) => {
     const maxIdx = getMaxSegmentIndexInDir(dir);
     if (maxIdx >= 0) sess.latestWrittenSeg = maxIdx;
     const ahead = sess.latestWrittenSeg - sess.lastRequestedSeg;
+    if (sess.isSeekMode) {
+      if (process.platform !== 'win32' && sess.proc && !sess.proc.killed) {
+        if (ahead >= 12 && !sess.pausedByPacing) {
+          sess.pausedByPacing = true;
+          try { sess.proc.kill('SIGSTOP'); } catch (_) {}
+        } else if (ahead < 8 && sess.pausedByPacing) {
+          sess.pausedByPacing = false;
+          try { sess.proc.kill('SIGCONT'); } catch (_) {}
+        }
+      }
+      return;
+    }
     if (ahead >= 8) {
       sess.pausedByPacing = true;
       if (sess.uRes) sess.uRes.pause();
@@ -2491,23 +2512,54 @@ app.get('/api/hls/start', (req, res) => {
   }
 
   // Modo seek (startSec > 0)
-  const seekProc = spawn(ffmpegPath, buildHlsArgs(initialTranscodeVideo, initialDisableAudio, true), {
-    stdio: ['ignore', 'ignore', 'pipe']
-  });
-  sess.proc = seekProc;
-  lockedIn = true;
+  sess.isSeekMode = true;
+  let seekRetried = false;
 
-  let seekStderr = '';
-  let seekParsed = false;
-  seekProc.stderr.on('data', (chunk) => {
-    if (seekParsed) return;
-    seekStderr += chunk.toString();
-    if (seekStderr.includes('Output #0') || seekStderr.includes('Stream mapping:') || seekStderr.length > 16384) {
-      seekParsed = true;
-      const parsedInfo = parseFfmpegStderrTracks(seekStderr);
-      if (parsedInfo.ok) mediaTracksCache.set(targetUrl, parsedInfo);
-    }
-  });
+  const launchSeekProc = (useTranscode) => {
+    if (sess.cleaned) return;
+    sess.finalTranscode = useTranscode;
+    const seekProc = spawn(ffmpegPath, buildHlsArgs(useTranscode, initialDisableAudio, true), {
+      stdio: ['ignore', 'ignore', 'pipe']
+    });
+    sess.proc = seekProc;
+    lockedIn = true;
+
+    let seekStderr = '';
+    let seekParsed = false;
+    seekProc.stderr.on('data', (chunk) => {
+      if (seekParsed) return;
+      seekStderr += chunk.toString();
+      if (seekStderr.includes('Output #0') || seekStderr.includes('Stream mapping:') || seekStderr.length > 16384) {
+        seekParsed = true;
+        const parsedInfo = parseFfmpegStderrTracks(seekStderr);
+        if (parsedInfo.ok) {
+          const prevMeta = mediaTracksCache.get(targetUrl);
+          if (prevMeta && prevMeta.forceTranscode) parsedInfo.forceTranscode = true;
+          mediaTracksCache.set(targetUrl, parsedInfo);
+        }
+      }
+    });
+
+    seekProc.on('close', () => {
+      if (sess.cleaned || responded || sess.proc !== seekProc) return;
+      if (!listReadyHlsSegments(dir, m3u8Path)) {
+        if (!useTranscode && !seekRetried) {
+          seekRetried = true;
+          try {
+            for (const f of fs.readdirSync(dir)) {
+              fs.rmSync(path.join(dir, f), { force: true });
+            }
+          } catch (_) {}
+          launchSeekProc(true);
+        } else {
+          finishError(502, 'No se pudo adelantar el flujo HLS');
+        }
+      }
+    });
+  };
+
+  launchSeekProc(initialTranscodeVideo);
+  startVodPacing();
 
   pollTimer = setInterval(() => {
     if (sess.cleaned || responded) return;
@@ -2561,9 +2613,16 @@ app.get('/api/hls/:sessionId/:file', (req, res) => {
       sess.lastRequestedSeg = segNum;
       if (!sess.isLive && (sess.latestWrittenSeg - sess.lastRequestedSeg < 8)) {
         sess.bytesInWindow = 0;
-        sess.pausedByPacing = false;
-        if (sess.uRes && !sess.stdinBackpressure) {
-          sess.uRes.resume();
+        if (sess.isSeekMode && sess.pausedByPacing) {
+          sess.pausedByPacing = false;
+          if (process.platform !== 'win32' && sess.proc && !sess.proc.killed) {
+            try { sess.proc.kill('SIGCONT'); } catch (_) {}
+          }
+        } else {
+          sess.pausedByPacing = false;
+          if (sess.uRes && !sess.stdinBackpressure) {
+            sess.uRes.resume();
+          }
         }
       }
     }

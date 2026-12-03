@@ -29,8 +29,36 @@ execSync(
 
 console.log('[4/4] Aplicando fallbacks para Chromium 69 (Samsung Tizen 5.5)...');
 let css = fs.readFileSync(outCss, 'utf8');
+
+// 1. Eliminar :where(...) para que Chromium 69 aplique Preflight (evita botones con fondo blanco buttonface)
+css = css.replace(/\[hidden\]:where\(:not\(\[hidden=until-found\]\)\)/g, '[hidden]');
+while (/:where\(/.test(css)) {
+  const nextCss = css.replace(/:where\(((?:[^()]+|\([^()]*\))*)\)/g, '$1');
+  if (nextCss === css) break;
+  css = nextCss;
+}
+css = css.replace(
+  /button,input\[type=button\],input\[type=reset\],input\[type=submit\]\{([^}]*)\}/g,
+  'button,input[type=button],input[type=reset],input[type=submit]{-webkit-appearance:none;appearance:none;background-color:transparent;background-image:none;border-color:transparent}'
+);
+
+// 2. Convertir sintaxis CSS Color 4 rgb(R G B / A) a rgba(R,G,B,A) compatible con Chromium 69
+css = css.replace(/rgb\(\s*(\d+)\s+(\d+)\s+(\d+)\s*\/\s*(var\([^)]+\)|[^)]+)\s*\)/g, 'rgba($1,$2,$3,$4)');
+
+// 3. Prefijo -webkit-backdrop-filter para blur en WebKit/Chromium antiguo
+css = css.replace(/([;{])backdrop-filter:([^;}]+)/g, '$1-webkit-backdrop-filter:$2;backdrop-filter:$2');
+
+// 4. Reemplazar inset:0 / inset:0px por top/right/bottom/left
 css = css.replace(/inset:0px(?=[;}])/g, 'top:0px;right:0px;bottom:0px;left:0px');
 css = css.replace(/inset:0(?=[;}])/g, 'top:0;right:0;bottom:0;left:0');
+
+// Validar que no queden reglas incompatibles criticas
+if (/:where\(/.test(css)) {
+  throw new Error('Quedaron ocurrencias de :where( en public/app.css');
+}
+if (/rgb\(\s*\d+\s+\d+\s+\d+\s*\//.test(css)) {
+  throw new Error('Quedaron ocurrencias de rgb(R G B / A) en public/app.css');
+}
 
 const chrome69Fallback = `
 @supports not (aspect-ratio: 1 / 1) {

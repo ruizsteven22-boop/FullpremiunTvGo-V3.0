@@ -456,7 +456,7 @@ function App() {
     else enterFullscreen();
   };
 
-  const APP_VERSION = '6.2';
+  const APP_VERSION = '6.3';
   const connectingRef = useRef(false);
 
   const fetchJsonViaProxy = async (actionUrl, retries = 2) => {
@@ -1196,8 +1196,8 @@ function App() {
               <span className="text-sm sm:text-base font-black tracking-tight text-white whitespace-nowrap">
                 Full Premium <span className="text-cyan-300">TvGo</span>
               </span>
-              <span className="px-1.5 py-0.2 rounded bg-cyan-500/20 border border-cyan-400/40 text-[9px] font-mono font-black text-cyan-300">
-                v6.1
+              <span className="px-1.5 py-0.2 rounded bg-cyan-500/20 border border-cyan-400/40 text-[0.6rem] font-mono font-black text-cyan-300">
+                v{APP_VERSION}
               </span>
               {auth && (
                 <span className="text-slate-400 text-xs font-semibold hidden sm:inline">
@@ -1205,41 +1205,41 @@ function App() {
                 </span>
               )}
             </div>
-            <div className="text-[10px] text-slate-400 font-mono truncate">{deviceId}</div>
+            <div className="text-[0.68rem] text-slate-400 font-mono truncate">{deviceId}</div>
           </div>
         </div>
 
         {auth && (
-          <nav className="flex items-center bg-slate-950/70 p-0.5 rounded-xl border border-slate-700/60 gap-1 shrink-0">
+          <nav className="flex items-center bg-slate-950/70 p-0.5 rounded-xl border border-slate-700/60 gap-1 shrink-0 overflow-x-auto no-scrollbar">
             <button
               onClick={goToHome}
-              className="px-2.5 py-1.5 rounded-lg font-bold text-xs transition flex items-center gap-1 whitespace-nowrap text-cyan-200 hover:bg-cyan-500/20"
+              className="px-2.5 py-1.5 rounded-lg bg-transparent font-bold text-xs transition flex items-center gap-1 whitespace-nowrap text-cyan-200 hover:bg-white/10 hover:text-white"
             >
               <span>🏠</span> Inicio
             </button>
             <button
               onClick={() => handleTabChange('LIVE')}
               className={`px-3 py-1.5 rounded-lg font-bold text-xs transition flex items-center gap-1.5 whitespace-nowrap ${
-                activeTab === 'LIVE' ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-slate-950 font-black shadow-md' : 'text-slate-300 hover:text-white'
+                activeTab === 'LIVE' ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black shadow-md' : 'bg-transparent text-slate-200 hover:bg-white/10 hover:text-white'
               }`}
             >
-              <span>📺</span> En Vivo <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-black/25 font-mono">{liveCatalog.length}</span>
+              <span>📺</span> En Vivo <span className="text-[0.68rem] px-1.5 py-0.2 rounded-full bg-black/25 font-mono">{liveCatalog.length}</span>
             </button>
             <button
               onClick={() => handleTabChange('MOVIES')}
               className={`px-3 py-1.5 rounded-lg font-bold text-xs transition flex items-center gap-1.5 whitespace-nowrap ${
-                activeTab === 'MOVIES' ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-slate-950 font-black shadow-md' : 'text-slate-300 hover:text-white'
+                activeTab === 'MOVIES' ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black shadow-md' : 'bg-transparent text-slate-200 hover:bg-white/10 hover:text-white'
               }`}
             >
-              <span>🍿</span> Cine <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-black/25 font-mono">{moviesCatalog.length}</span>
+              <span>🍿</span> Cine <span className="text-[0.68rem] px-1.5 py-0.2 rounded-full bg-black/25 font-mono">{moviesCatalog.length}</span>
             </button>
             <button
               onClick={() => handleTabChange('SERIES')}
               className={`px-3 py-1.5 rounded-lg font-bold text-xs transition flex items-center gap-1.5 whitespace-nowrap ${
-                activeTab === 'SERIES' ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-slate-950 font-black shadow-md' : 'text-slate-300 hover:text-white'
+                activeTab === 'SERIES' ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black shadow-md' : 'bg-transparent text-slate-200 hover:bg-white/10 hover:text-white'
               }`}
             >
-              <span>📂</span> Series <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-black/25 font-mono">{seriesCatalog.length}</span>
+              <span>📂</span> Series <span className="text-[0.68rem] px-1.5 py-0.2 rounded-full bg-black/25 font-mono">{seriesCatalog.length}</span>
             </button>
           </nav>
         )}
@@ -1366,7 +1366,7 @@ function App() {
       )}
 
       {/* CUERPO PRINCIPAL */}
-      <main className={`flex-1 w-full ${isLiveTvShell ? 'min-h-0 overflow-hidden p-0' : 'max-w-[1850px] mx-auto p-2.5 sm:p-4'}`}>
+      <main className={`flex-1 w-full ${isLiveTvShell ? 'min-h-0 overflow-y-auto md:overflow-hidden p-0' : 'max-w-[1850px] mx-auto p-2.5 sm:p-4'}`}>
         {!deviceAccess.allowed ? (
           <div className="min-h-[calc(100vh-64px)] flex items-center justify-center p-2">
             <div className="w-full max-w-xl bg-[#0A0D1A] border border-rose-500/40 rounded-3xl p-5 shadow-2xl space-y-3.5 text-center">
@@ -1462,7 +1462,7 @@ function App() {
           </div>
         ) : viewMode === 'HOME' ? (
           /* PANTALLA PRINCIPAL / HOME LAUNCHER ESTILO SMART TV (IMAGEN 1) */
-          <div className="h-full min-h-0 flex flex-col justify-between bg-[radial-gradient(ellipse_at_top,_#14429E_0%,_#092561_48%,_#04102B_100%)] text-white px-5 sm:px-8 py-4 select-none overflow-hidden">
+          <div className="h-full min-h-0 flex flex-col justify-between bg-[radial-gradient(ellipse_at_top,_#0D2D6B_0%,_#071940_50%,_#030A1C_100%)] text-white px-5 sm:px-8 py-4 select-none overflow-y-auto md:overflow-hidden">
             {/* BARRA SUPERIOR HOME */}
             <div data-zone="home-top" className="flex items-center justify-between gap-3 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -1474,11 +1474,11 @@ function App() {
                     <span className="text-base sm:text-lg font-black tracking-tight text-white whitespace-nowrap">
                       TVGO<span className="text-cyan-300 font-semibold">PLAY</span>
                     </span>
-                    <span className="px-1.5 py-0.5 rounded bg-cyan-400/20 border border-cyan-300/40 text-[9px] font-mono font-black text-cyan-200">
-                      v6.1
+                    <span className="px-1.5 py-0.5 rounded bg-cyan-400/20 border border-cyan-300/40 text-[0.65rem] font-mono font-black text-cyan-200">
+                      v{APP_VERSION}
                     </span>
                   </div>
-                  <div className="text-[10px] text-cyan-200/75 font-mono">{deviceId}</div>
+                  <div className="text-[0.68rem] text-cyan-200/80 font-mono">{deviceId}</div>
                 </div>
               </div>
 
@@ -1489,7 +1489,7 @@ function App() {
                 </div>
                 <button
                   onClick={() => { setMasterQuery(''); setMasterSearchOpen(true); }}
-                  className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white font-bold text-xs sm:text-sm flex items-center gap-2 transition"
+                  className="px-3 py-1.5 rounded-xl bg-slate-900/70 hover:bg-slate-800/80 border border-cyan-400/35 text-white font-bold text-xs sm:text-sm flex items-center gap-2 transition"
                 >
                   <span>🔍</span> Búsqueda maestra
                 </button>
@@ -1499,7 +1499,7 @@ function App() {
                 <button
                   onClick={() => window.location.replace('/?_v=' + Date.now())}
                   title="Actualizar aplicación"
-                  className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 flex items-center justify-center text-sm transition"
+                  className="w-9 h-9 rounded-xl bg-slate-900/70 hover:bg-slate-800/80 border border-cyan-400/30 text-white flex items-center justify-center text-sm transition"
                 >
                   🔄
                 </button>
@@ -1509,7 +1509,7 @@ function App() {
                     target="_blank"
                     rel="noopener noreferrer"
                     title="Portal de cliente"
-                    className="px-3 h-9 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 flex items-center justify-center text-xs font-bold transition"
+                    className="px-3 h-9 rounded-xl bg-slate-900/70 hover:bg-slate-800/80 border border-cyan-400/30 text-white flex items-center justify-center text-xs font-bold transition"
                   >
                     📱 Portal
                   </a>
@@ -1517,7 +1517,7 @@ function App() {
                 <button
                   onClick={() => setAuth(false)}
                   title="Cerrar sesión"
-                  className="px-3 h-9 rounded-xl bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/35 text-xs font-bold text-rose-100 transition"
+                  className="px-3 h-9 rounded-xl bg-rose-600/35 hover:bg-rose-600/55 border border-rose-400/45 text-xs font-bold text-white transition"
                 >
                   Salir
                 </button>
@@ -1526,14 +1526,14 @@ function App() {
 
             {/* 3 TARJETAS PRINCIPALES: TV EN VIVO · CINE · SERIES */}
             <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-5 py-2">
-              <div data-zone="home-cards" className="grid grid-cols-3 gap-4 sm:gap-6 w-full max-w-4xl">
+              <div data-zone="home-cards" className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-6 w-full max-w-5xl">
                 {[
                   {
                     key: 'LIVE',
                     title: 'TV EN VIVO',
                     subtitle: 'ON LINE',
                     count: `${liveCatalog.length} canales`,
-                    grad: 'from-sky-400 via-blue-600 to-indigo-800',
+                    grad: 'from-sky-500 via-blue-700 to-[#081A42]',
                     glow: 'shadow-sky-500/30'
                   },
                   {
@@ -1541,7 +1541,7 @@ function App() {
                     title: 'CINE',
                     subtitle: 'ESTRENOS FullHD 4K',
                     count: `${moviesCatalog.length} títulos`,
-                    grad: 'from-cyan-400 via-blue-700 to-indigo-900',
+                    grad: 'from-cyan-500 via-blue-800 to-[#081A42]',
                     glow: 'shadow-cyan-500/30'
                   },
                   {
@@ -1549,15 +1549,15 @@ function App() {
                     title: 'SERIES',
                     subtitle: 'TEMPORADAS Y CAPÍTULOS',
                     count: `${seriesCatalog.length} series`,
-                    grad: 'from-sky-300 via-cyan-600 to-blue-900',
-                    glow: 'shadow-sky-400/30'
+                    grad: 'from-indigo-500 via-blue-800 to-[#081A42]',
+                    glow: 'shadow-indigo-500/30'
                   }
                 ].map((card, idx) => (
                   <button
                     key={card.key}
                     autoFocus={idx === 0}
                     onClick={() => handleTabChange(card.key)}
-                    className={`group relative rounded-2xl bg-gradient-to-b ${card.grad} border-2 border-white/25 hover:border-white focus:border-white shadow-2xl ${card.glow} overflow-hidden flex flex-col justify-between transition transform hover:scale-[1.03] focus:scale-[1.04]`}
+                    className={`group relative rounded-2xl bg-gradient-to-b ${card.grad} border-2 border-cyan-300/35 hover:border-white focus:border-white shadow-2xl ${card.glow} overflow-hidden flex flex-col justify-between transition transform hover:scale-[1.03] focus:scale-[1.04]`}
                   >
                     <div className="px-4 pt-5 pb-4 flex flex-col items-center justify-center text-center relative">
                       <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-3xl rotate-45 bg-gradient-to-tr from-white/25 to-white/5 border border-white/35 shadow-inner flex items-center justify-center mb-3 group-hover:scale-105 transition">
@@ -1567,14 +1567,14 @@ function App() {
                           </span>
                         </div>
                       </div>
-                      <span className="text-[11px] sm:text-xs font-extrabold tracking-wider text-cyan-100 uppercase drop-shadow">
+                      <span className="text-[0.7rem] sm:text-xs font-extrabold tracking-wider text-cyan-100 uppercase drop-shadow">
                         {card.subtitle}
                       </span>
-                      <span className="mt-1 text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-black/30 text-white/90">
+                      <span className="mt-1 text-[0.68rem] font-mono font-bold px-2.5 py-0.5 rounded-full bg-[#040B1A]/70 text-white border border-white/15">
                         {card.count}
                       </span>
                     </div>
-                    <div className="w-full bg-black/55 backdrop-blur-sm px-3 py-2 flex items-center justify-between text-[11px] text-slate-200 border-t border-white/15">
+                    <div className="w-full bg-[#050E22]/90 px-3 py-2 flex items-center justify-between text-[0.7rem] text-slate-100 border-t border-white/15">
                       <span className="truncate">actualización: {minsSinceUpdate} min</span>
                       <span
                         role="button"
@@ -1584,7 +1584,7 @@ function App() {
                           const saved = getSavedPlaylistLocal();
                           if (saved) connectWithPlaylist(saved);
                         }}
-                        className="w-6 h-6 rounded-md bg-white/90 text-slate-900 font-black flex items-center justify-center text-xs hover:bg-white"
+                        className="w-6 h-6 rounded-md bg-cyan-400 text-slate-950 font-black flex items-center justify-center text-xs hover:bg-cyan-300"
                         title="Sincronizar catálogo"
                       >
                         🔄
@@ -1594,20 +1594,20 @@ function App() {
                 ))}
               </div>
 
-              {/* BOTONES SECUNDARIOS BLANCOS: FAVORITOS + HISTORIAL */}
-              <div data-zone="home-actions" className="grid grid-cols-2 gap-4 sm:gap-6 w-full max-w-2xl shrink-0">
+              {/* BOTONES SECUNDARIOS DE ALTO CONTRASTE: FAVORITOS + HISTORIAL */}
+              <div data-zone="home-actions" className="grid grid-cols-2 gap-4 sm:gap-6 w-full max-w-3xl shrink-0">
                 <button
                   onClick={() => setHomePanel('FAVORITES')}
-                  className="py-3 px-5 rounded-xl bg-white hover:bg-cyan-50 text-slate-900 font-extrabold text-xs sm:text-sm shadow-xl border-2 border-transparent focus:border-cyan-400 flex items-center justify-center gap-2.5 transition"
+                  className="py-3 px-5 rounded-xl bg-[#0B2246] hover:bg-[#133468] text-white font-extrabold text-xs sm:text-sm shadow-xl border-2 border-cyan-400/50 focus:border-cyan-300 flex items-center justify-center gap-2.5 transition"
                 >
-                  <span className="text-amber-500 text-base">⭐</span>
+                  <span className="text-amber-400 text-base">⭐</span>
                   <span className="tracking-wide uppercase">Favoritos ({allFavoritesItems.length})</span>
                 </button>
                 <button
                   onClick={() => setHomePanel('HISTORY')}
-                  className="py-3 px-5 rounded-xl bg-white hover:bg-cyan-50 text-slate-900 font-extrabold text-xs sm:text-sm shadow-xl border-2 border-transparent focus:border-cyan-400 flex items-center justify-center gap-2.5 transition"
+                  className="py-3 px-5 rounded-xl bg-[#0B2246] hover:bg-[#133468] text-white font-extrabold text-xs sm:text-sm shadow-xl border-2 border-cyan-400/50 focus:border-cyan-300 flex items-center justify-center gap-2.5 transition"
                 >
-                  <span className="text-sky-600 text-base">🕘</span>
+                  <span className="text-cyan-300 text-base">🕘</span>
                   <span className="tracking-wide uppercase">Historial ({watchHistory.length})</span>
                 </button>
               </div>
@@ -1728,12 +1728,12 @@ function App() {
             )}
           </div>
         ) : activeTab === 'LIVE' ? (
-          /* REPRODUCTOR DE TV EN VIVO — ESTILO GUÍA SMART TV 3 COLUMNAS FIJAS (100% PANTALLA) */
-          <div className="grid grid-cols-12 h-full min-h-0 bg-gradient-to-br from-[#07152B] via-[#091D3A] to-[#0B2A52]">
+          /* REPRODUCTOR DE TV EN VIVO — ESTILO GUÍA SMART TV 3 COLUMNAS FIJAS (RESPONSIVE EN MÓVIL) */
+          <div className="flex flex-col md:grid md:grid-cols-12 md:h-full min-h-0 bg-gradient-to-br from-[#07152B] via-[#091D3A] to-[#0B2A52]">
             {/* COLUMNA 1: CATEGORÍAS (25%) */}
             <aside
               data-zone="categories"
-              className="col-span-3 h-full min-h-0 flex flex-col bg-[#061326]/90 border-r border-cyan-500/20"
+              className="md:col-span-3 md:h-full max-h-[32vh] md:max-h-none min-h-0 flex flex-col bg-[#051022] border-b md:border-b-0 md:border-r border-cyan-500/20"
             >
               <div className="p-2 border-b border-cyan-500/20 shrink-0">
                 <input
@@ -1751,11 +1751,11 @@ function App() {
                   className={`w-full text-left px-3 py-2 text-xs font-bold transition flex items-center justify-between gap-2 ${
                     selectedCategory === 'FAVORITES'
                       ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black'
-                      : 'text-slate-200 hover:bg-cyan-500/15'
+                      : 'bg-transparent text-slate-100 hover:bg-cyan-500/20 hover:text-white'
                   }`}
                 >
                   <span className="truncate">⭐ FAVORITOS</span>
-                  <span className="text-[11px] font-mono shrink-0 opacity-90">{currentTabFavorites.length}</span>
+                  <span className="text-[0.7rem] font-mono shrink-0 opacity-90">{currentTabFavorites.length}</span>
                 </button>
                 <button
                   data-active={selectedCategory === 'ALL' ? 'true' : 'false'}
@@ -1763,11 +1763,11 @@ function App() {
                   className={`w-full text-left px-3 py-2 text-xs font-bold transition flex items-center justify-between gap-2 ${
                     selectedCategory === 'ALL'
                       ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black'
-                      : 'text-slate-200 hover:bg-cyan-500/15'
+                      : 'bg-transparent text-slate-100 hover:bg-cyan-500/20 hover:text-white'
                   }`}
                 >
                   <span className="truncate">🌐 TODOS LOS CANALES</span>
-                  <span className="text-[11px] font-mono shrink-0 opacity-90">{currentCatalog.length}</span>
+                  <span className="text-[0.7rem] font-mono shrink-0 opacity-90">{currentCatalog.length}</span>
                 </button>
                 {filteredCategories.map(cat => {
                   const cid = String(cat.category_id);
@@ -1781,11 +1781,11 @@ function App() {
                       className={`w-full text-left px-3 py-2 text-xs font-semibold transition flex items-center justify-between gap-2 ${
                         isCatActive
                           ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black'
-                          : 'text-slate-200/90 hover:bg-cyan-500/15 hover:text-white'
+                          : 'bg-transparent text-slate-100 hover:bg-cyan-500/20 hover:text-white'
                       }`}
                     >
                       <span className="truncate">{cat.category_name}</span>
-                      <span className="text-[11px] font-mono shrink-0 opacity-85">{count}</span>
+                      <span className="text-[0.7rem] font-mono shrink-0 opacity-85">{count}</span>
                     </button>
                   );
                 })}
@@ -1795,7 +1795,7 @@ function App() {
             {/* COLUMNA 2: CANALES (33%) */}
             <section
               data-zone="channels"
-              className="col-span-4 h-full min-h-0 flex flex-col bg-[#081930]/85 border-r border-cyan-500/20"
+              className="md:col-span-4 md:h-full max-h-[45vh] md:max-h-none min-h-0 flex flex-col bg-[#081930] border-b md:border-b-0 md:border-r border-cyan-500/20"
             >
               <div className="p-2 border-b border-cyan-500/20 shrink-0">
                 <input
@@ -1826,7 +1826,7 @@ function App() {
                       }}
                       className={`px-2.5 py-2 cursor-pointer transition flex items-center justify-between gap-2.5 ${
                         isSelected
-                          ? 'bg-gradient-to-r from-cyan-400/90 to-sky-500/80 text-slate-950 font-black shadow-md'
+                          ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black shadow-md'
                           : 'hover:bg-cyan-500/15 text-slate-100'
                       }`}
                     >
@@ -1835,12 +1835,12 @@ function App() {
                           {item.logo ? (
                             <img src={item.logo} alt="" className="w-full h-full object-contain" loading="lazy" onError={e => { e.target.style.display = 'none'; }} />
                           ) : (
-                            <span className="text-[9px] font-black text-cyan-400">TV</span>
+                            <span className="text-[0.62rem] font-black text-cyan-400">TV</span>
                           )}
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="text-xs font-bold truncate leading-tight">{item.title}</div>
-                          <div className={`text-[10px] truncate ${isSelected ? 'text-slate-900/80 font-semibold' : 'text-slate-400'}`}>
+                          <div className={`text-[0.68rem] truncate ${isSelected ? 'text-slate-900 font-semibold' : 'text-slate-400'}`}>
                             {isSelected ? '▶ En reproducción · OK para pantalla completa' : item.categoryName}
                           </div>
                         </div>
@@ -1865,7 +1865,7 @@ function App() {
             {/* COLUMNA 3: REPRODUCTOR PREVIEW + INFO DEL CANAL (42%) */}
             <section
               data-zone="player"
-              className="col-span-5 h-full min-h-0 flex flex-col p-3 gap-3 bg-gradient-to-b from-[#0A2246]/70 to-[#061326]/90 overflow-y-auto"
+              className="md:col-span-5 md:h-full min-h-0 flex flex-col p-3 gap-3 bg-gradient-to-b from-[#0A2246]/70 to-[#061326]/90 overflow-y-auto"
             >
               <VideoPlayer
                 item={activeItem}
@@ -1930,11 +1930,11 @@ function App() {
           </div>
         ) : (
           /* CINE Y SERIES — BLOQUES INDEPENDIENTES POR SECCIÓN (key={activeTab}) */
-          <div key={`tab-${activeTab}`} className="grid grid-cols-12 h-full min-h-0 bg-gradient-to-br from-[#07152B] via-[#091D3A] to-[#0B2A52]">
+          <div key={`tab-${activeTab}`} className="flex flex-col md:grid md:grid-cols-12 md:h-full min-h-0 bg-gradient-to-br from-[#07152B] via-[#091D3A] to-[#0B2A52]">
             {/* COLUMNA 1: GÉNEROS CINE / SERIES (25%) */}
             <aside
               data-zone="categories"
-              className="col-span-3 h-full min-h-0 flex flex-col bg-[#061326]/90 border-r border-cyan-500/20"
+              className="md:col-span-3 md:h-full max-h-[32vh] md:max-h-none min-h-0 flex flex-col bg-[#051022] border-b md:border-b-0 md:border-r border-cyan-500/20"
             >
               <div className="p-2 border-b border-cyan-500/20 shrink-0">
                 <input
@@ -1952,11 +1952,11 @@ function App() {
                   className={`w-full text-left px-3 py-2 text-xs font-bold transition flex items-center justify-between gap-2 ${
                     selectedCategory === 'FAVORITES'
                       ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black'
-                      : 'text-slate-200 hover:bg-cyan-500/15'
+                      : 'bg-transparent text-slate-100 hover:bg-cyan-500/20 hover:text-white'
                   }`}
                 >
                   <span className="truncate">⭐ MI LISTA</span>
-                  <span className="text-[11px] font-mono shrink-0 opacity-90">{currentTabFavorites.length}</span>
+                  <span className="text-[0.7rem] font-mono shrink-0 opacity-90">{currentTabFavorites.length}</span>
                 </button>
                 <button
                   data-active={selectedCategory === 'ALL' ? 'true' : 'false'}
@@ -1964,11 +1964,11 @@ function App() {
                   className={`w-full text-left px-3 py-2 text-xs font-bold transition flex items-center justify-between gap-2 ${
                     selectedCategory === 'ALL'
                       ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black'
-                      : 'text-slate-200 hover:bg-cyan-500/15'
+                      : 'bg-transparent text-slate-100 hover:bg-cyan-500/20 hover:text-white'
                   }`}
                 >
                   <span className="truncate">🌐 TODOS LOS TÍTULOS</span>
-                  <span className="text-[11px] font-mono shrink-0 opacity-90">{currentCatalog.length}</span>
+                  <span className="text-[0.7rem] font-mono shrink-0 opacity-90">{currentCatalog.length}</span>
                 </button>
                 {filteredCategories.map(cat => {
                   const cid = String(cat.category_id);
@@ -1982,11 +1982,11 @@ function App() {
                       className={`w-full text-left px-3 py-2 text-xs font-semibold transition flex items-center justify-between gap-2 ${
                         isCatActive
                           ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black'
-                          : 'text-slate-200/90 hover:bg-cyan-500/15 hover:text-white'
+                          : 'bg-transparent text-slate-100 hover:bg-cyan-500/20 hover:text-white'
                       }`}
                     >
                       <span className="truncate">{cat.category_name}</span>
-                      <span className="text-[11px] font-mono shrink-0 opacity-85">{count}</span>
+                      <span className="text-[0.7rem] font-mono shrink-0 opacity-85">{count}</span>
                     </button>
                   );
                 })}
@@ -1996,7 +1996,7 @@ function App() {
             {/* COLUMNA 2: CATÁLOGO DE PELÍCULAS O SERIES (33%) */}
             <section
               data-zone="channels"
-              className="col-span-4 h-full min-h-0 flex flex-col bg-[#081930]/85 border-r border-cyan-500/20"
+              className="md:col-span-4 md:h-full max-h-[45vh] md:max-h-none min-h-0 flex flex-col bg-[#081930] border-b md:border-b-0 md:border-r border-cyan-500/20"
             >
               <div className="p-2 border-b border-cyan-500/20 shrink-0">
                 <input
@@ -2030,7 +2030,7 @@ function App() {
                       }}
                       className={`px-2.5 py-2 cursor-pointer transition flex items-center justify-between gap-2.5 ${
                         isSelected
-                          ? 'bg-gradient-to-r from-cyan-400/90 to-sky-500/80 text-slate-950 font-black shadow-md'
+                          ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black shadow-md'
                           : 'hover:bg-cyan-500/15 text-slate-100'
                       }`}
                     >
@@ -2046,13 +2046,13 @@ function App() {
                           <div className="text-xs font-bold truncate leading-tight">{item.title}</div>
                           <div className="flex items-center gap-1.5 mt-0.5">
                             {isDual && (
-                              <span className={`px-1.5 py-0.2 rounded text-[9px] font-black uppercase ${
+                              <span className={`px-1.5 py-0.2 rounded text-[0.6rem] font-black uppercase ${
                                 isSelected ? 'bg-slate-950 text-cyan-300' : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
                               }`}>
                                 🔊 DUAL
                               </span>
                             )}
-                            <span className={`text-[10px] truncate ${isSelected ? 'text-slate-900/85 font-semibold' : 'text-slate-400'}`}>
+                            <span className={`text-[0.68rem] truncate ${isSelected ? 'text-slate-900 font-semibold' : 'text-slate-400'}`}>
                               {activeTab === 'MOVIES'
                                 ? (isSelected ? '▶ Reproduciendo · OK pantalla completa' : item.categoryName)
                                 : (isSelected ? '📂 Viendo temporadas a la derecha →' : item.categoryName)}
@@ -2080,7 +2080,7 @@ function App() {
             {/* COLUMNA 3: REPRODUCTOR DE CINE (CON CAMBIO DE AUDIO) O TEMPORADAS/CAPÍTULOS DE SERIES (42%) */}
             <section
               data-zone="player"
-              className={`col-span-5 h-full min-h-0 flex flex-col bg-gradient-to-b from-[#0A2246]/70 to-[#061326]/90 overflow-y-auto ${
+              className={`md:col-span-5 md:h-full min-h-0 flex flex-col bg-gradient-to-b from-[#0A2246]/70 to-[#061326]/90 overflow-y-auto ${
                 activeTab === 'SERIES' ? 'p-2 gap-1.5' : 'p-3 gap-2.5'
               }`}
             >

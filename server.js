@@ -11,7 +11,7 @@ const { spawn } = require('child_process');
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 
-const SERVER_APP_VERSION = '6.0';
+const SERVER_APP_VERSION = '6.1';
 
 let ffmpegPath = null;
 try {
@@ -2666,7 +2666,7 @@ app.get('/panel-control-privado-xyz.html', (_req, res) => {
 
 // 10. ARCHIVOS ESTÁTICOS (SIN CACHÉ EN HTML/SW PARA ACTUALIZACIÓN INMEDIATA EN SMART TV)
 app.use((req, res, next) => {
-  if (req.path === '/' || req.path.endsWith('.html') || req.path === '/sw.js') {
+  if (req.path === '/' || req.path.endsWith('.html') || req.path === '/sw.js' || req.path === '/app.bundle.js' || req.path === '/app.css') {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');

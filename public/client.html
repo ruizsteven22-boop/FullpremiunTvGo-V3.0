@@ -24,17 +24,63 @@
       });
     }
 
+    function formatRelativeTime(timestamp) {
+      if (!timestamp) return 'Sin registro';
+      const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+      if (diffSec < 45) return 'En línea';
+      if (diffSec < 3600) return `Hace ${Math.floor(diffSec / 60)} min`;
+      if (diffSec < 86400) return `Hace ${Math.floor(diffSec / 3600)} h`;
+      return `Hace ${Math.floor(diffSec / 86400)} días`;
+    }
+
+    function isDeviceOnline(dev) {
+      return Boolean(dev && dev.lastSeenAt && (Date.now() - dev.lastSeenAt) < 45000);
+    }
+
+    function isGhostDevice(dev) {
+      if (!dev) return false;
+      if (dev.playlist) return false;
+      if (dev.clientNote && String(dev.clientNote).trim()) return false;
+      if (dev.computed?.status === 'LICENSED') return false;
+      return Boolean(
+        dev.isLikelyBot ||
+        ((dev.visitsCount || 1) <= 1 &&
+          ((dev.lastSeenAt || 0) - (dev.firstSeenAt || 0)) < 120000 &&
+          (Date.now() - (dev.lastSeenAt || 0)) > 10 * 60 * 1000)
+      );
+    }
+
+    function isProspectDevice(dev) {
+      return Boolean(dev && !dev.playlist && !isGhostDevice(dev));
+    }
+
+    function countryCodeToFlag(cc) {
+      if (!cc || typeof cc !== 'string' || cc.length !== 2) return '🌍';
+      const upper = cc.toUpperCase();
+      return String.fromCodePoint(
+        127397 + upper.charCodeAt(0),
+        127397 + upper.charCodeAt(1)
+      );
+    }
+
     function UnifiedPortal() {
       const [deviceId, setDeviceId] = useState(() => localStorage.getItem('tvgo_client_dev_id') || '');
       const [devicePin, setDevicePin] = useState(() => localStorage.getItem('tvgo_client_dev_pin') || '');
       const [isLoggedIn, setIsLoggedIn] = useState(false);
       const [userRole, setUserRole] = useState('CLIENT');
       const [deviceData, setDeviceData] = useState(null);
-      const [adminData, setAdminData] = useState({ devices: [], settings: [], licenses: [] });
+      const [adminData, setAdminData] = useState({ devices: [], settings: [], licenses: [], broadcastMessage: null });
 
       const [loading, setLoading] = useState(false);
       const [errorMsg, setErrorMsg] = useState('');
       const [successMsg, setSuccessMsg] = useState('');
+
+      // Broadcast Global
+      const [broadcastText, setBroadcastText] = useState('');
+      const [broadcastAudience, setBroadcastAudience] = useState('NO_PLAYLIST');
+      const [broadcastStyle, setBroadcastStyle] = useState('MODAL');
+      const [broadcastShowWhatsApp, setBroadcastShowWhatsApp] = useState(true);
+      const [deviceFilter, setDeviceFilter] = useState('ALL');
 
       // Modal para Cargar / Asignar Lista
       const [showPlaylistModal, setShowPlaylistModal] = useState(false);
@@ -60,15 +106,32 @@
       const [showMessageModal, setShowMessageModal] = useState(false);
       const [msgDevId, setMsgDevId] = useState('');
       const [messageText, setMessageText] = useState('');
+      const [messageStyle, setMessageStyle] = useState('MODAL');
+      const [messageShowWhatsApp, setMessageShowWhatsApp] = useState(true);
 
       const [searchReseller, setSearchReseller] = useState('');
+
+      const applyAdminSessionData = (data, syncForm = false) => {
+        setAdminData({
+          devices: data.devices || [],
+          settings: data.settings || [],
+          licenses: data.licenses || [],
+          broadcastMessage: data.broadcastMessage || null
+        });
+        if (syncForm && data.broadcastMessage) {
+          setBroadcastText(data.broadcastMessage.text || '');
+          setBroadcastAudience(data.broadcastMessage.audience || 'NO_PLAYLIST');
+          setBroadcastStyle(data.broadcastMessage.style || 'BANNER');
+          setBroadcastShowWhatsApp(data.broadcastMessage.showWhatsApp !== false);
+        }
+      };
 
       const refreshCurrentSession = async () => {
         if (userRole === 'ADMIN') {
           const res = await fetch('/api/admin/session', { credentials: 'include' });
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'Sesión expirada');
-          setAdminData({ devices: data.devices, settings: data.settings, licenses: data.licenses });
+          applyAdminSessionData(data, false);
           setIsLoggedIn(true);
           return;
         }
@@ -92,7 +155,7 @@
             if (!res.ok) throw new Error(data.error || 'Contraseña de administrador inválida');
 
             setUserRole('ADMIN');
-            setAdminData({ devices: data.devices, settings: data.settings, licenses: data.licenses });
+            applyAdminSessionData(data, true);
             setIsLoggedIn(true);
             setDevicePin('');
             localStorage.removeItem('tvgo_client_dev_pin');
@@ -137,7 +200,7 @@
           .then(data => {
             if (data && data.ok) {
               setUserRole('ADMIN');
-              setAdminData({ devices: data.devices, settings: data.settings, licenses: data.licenses });
+              applyAdminSessionData(data, true);
               setIsLoggedIn(true);
             } else if (deviceId && deviceId !== 'ADMIN' && devicePin) {
               handleLogin();
@@ -282,6 +345,8 @@
       const openMessageModal = (dev) => {
         setMsgDevId(dev.deviceId);
         setMessageText(dev.customMessage || '');
+        setMessageStyle(dev.customMessageStyle === 'BANNER' ? 'BANNER' : 'MODAL');
+        setMessageShowWhatsApp(dev.customMessageShowWhatsApp !== false);
         setShowMessageModal(true);
       };
 
@@ -296,13 +361,82 @@
             body: JSON.stringify({
               deviceId: msgDevId,
               action: 'SEND_MESSAGE',
-              text: messageText
+              text: messageText,
+              style: messageStyle,
+              showWhatsApp: messageShowWhatsApp
             })
           });
           const result = await res.json();
           if (!res.ok) throw new Error(result.error || 'Error al enviar mensaje');
           setShowMessageModal(false);
           setSuccessMsg(messageText ? `Mensaje enviado a la pantalla ${msgDevId}` : `Mensaje eliminado de la pantalla`);
+          await refreshCurrentSession();
+        } catch (err) {
+          alert('Error: ' + err.message);
+        } finally {
+          setLoading(false);
+        }
+      };
+
+      const handleSaveBroadcast = async (activate) => {
+        if (activate && !broadcastText.trim()) {
+          alert('Escribe primero el texto del mensaje global.');
+          return;
+        }
+        setLoading(true);
+        setErrorMsg('');
+        try {
+          const res = await fetch('/api/admin/broadcast', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              text: activate ? broadcastText.trim() : '',
+              active: Boolean(activate),
+              audience: broadcastAudience,
+              style: broadcastStyle,
+              showWhatsApp: broadcastShowWhatsApp
+            })
+          });
+          const result = await res.json();
+          if (!res.ok) throw new Error(result.error || 'Error al guardar mensaje masivo');
+          if (!activate) setBroadcastText('');
+          setSuccessMsg(activate ? 'Mensaje masivo publicado en la app.' : 'Mensaje masivo desactivado.');
+          await refreshCurrentSession();
+        } catch (err) {
+          alert('Error: ' + err.message);
+        } finally {
+          setLoading(false);
+        }
+      };
+
+      const handleCleanupGhosts = async (mode = 'GHOSTS_ONLY') => {
+        const ghosts = adminData.devices.filter(isGhostDevice);
+        const targetList = mode === 'ALL_NO_PLAYLIST'
+          ? adminData.devices.filter(d => !d.playlist && !(d.clientNote && d.clientNote.trim()) && d.computed?.status !== 'LICENSED')
+          : ghosts;
+
+        if (targetList.length === 0) {
+          alert('No hay pantallas fantasma o de prueba para limpiar en este momento.');
+          return;
+        }
+        const ok = confirm(
+          `Se eliminarán ${targetList.length} pantallas sin lista y sin nota (pruebas/bots). ` +
+          `Nunca se borran pantallas con lista asignada, con nota o con licencia activa. ¿Continuar?`
+        );
+        if (!ok) return;
+
+        setLoading(true);
+        try {
+          const res = await fetch('/api/admin/cleanup-ghosts', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mode })
+          });
+          const result = await res.json();
+          if (!res.ok) throw new Error(result.error || 'Error al limpiar fantasmas');
+          setSuccessMsg(`Limpieza completada: ${result.deletedCount} pantallas eliminadas.`);
           await refreshCurrentSession();
         } catch (err) {
           alert('Error: ' + err.message);
@@ -371,11 +505,31 @@
         }
       };
 
-      const filteredResellerDevices = adminData.devices.filter(d =>
-        d.deviceId.toLowerCase().includes(searchReseller.toLowerCase()) ||
-        (d.clientNote && d.clientNote.toLowerCase().includes(searchReseller.toLowerCase())) ||
-        (d.username && d.username.toLowerCase().includes(searchReseller.toLowerCase()))
-      );
+      const onlineCount = adminData.devices.filter(isDeviceOnline).length;
+      const licensedCount = adminData.devices.filter(d => d.computed?.status === 'LICENSED').length;
+      const prospectsCount = adminData.devices.filter(isProspectDevice).length;
+      const ghostsCount = adminData.devices.filter(isGhostDevice).length;
+      const withListCount = adminData.devices.filter(d => Boolean(d.playlist)).length;
+
+      const filteredResellerDevices = adminData.devices.filter(d => {
+        if (deviceFilter === 'ONLINE' && !isDeviceOnline(d)) return false;
+        if (deviceFilter === 'PROSPECTS' && !isProspectDevice(d)) return false;
+        if (deviceFilter === 'WITH_LIST' && !d.playlist) return false;
+        if (deviceFilter === 'GHOSTS' && !isGhostDevice(d)) return false;
+
+        const q = searchReseller.trim().toLowerCase();
+        if (!q) return true;
+        return (
+          d.deviceId.toLowerCase().includes(q) ||
+          (d.clientNote && d.clientNote.toLowerCase().includes(q)) ||
+          (d.username && d.username.toLowerCase().includes(q)) ||
+          (d.geo?.country && d.geo.country.toLowerCase().includes(q)) ||
+          (d.geo?.city && d.geo.city.toLowerCase().includes(q)) ||
+          (d.lastIp && d.lastIp.toLowerCase().includes(q)) ||
+          (d.detectedPlatform && d.detectedPlatform.toLowerCase().includes(q)) ||
+          (d.deviceModel && d.deviceModel.toLowerCase().includes(q))
+        );
+      });
 
       return (
         <div className="min-h-screen flex flex-col justify-between">
@@ -479,21 +633,122 @@
                 /* VISTA RESELLER UNIFICADA CON TODAS LAS OPCIONES SOLICITADAS  */
                 /* ============================================================ */
                 <div className="space-y-6">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div
+                      onClick={() => setDeviceFilter('ALL')}
+                      className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm cursor-pointer hover:border-violet-400 transition"
+                    >
                       <div className="text-xs font-bold text-slate-400 uppercase">Pantallas Totales</div>
                       <div className="text-3xl font-black text-slate-800 mt-1">{adminData.devices.length}</div>
+                      <div className="text-[11px] font-bold text-emerald-600 mt-1">🟢 {onlineCount} en línea ahora</div>
                     </div>
-                    <div className="bg-white p-5 rounded-2xl border border-emerald-200 shadow-sm bg-emerald-50/30">
+                    <div
+                      onClick={() => setDeviceFilter('WITH_LIST')}
+                      className="bg-white p-5 rounded-2xl border border-emerald-200 shadow-sm bg-emerald-50/30 cursor-pointer hover:border-emerald-400 transition"
+                    >
                       <div className="text-xs font-bold text-emerald-600 uppercase">Licencias Activas (365 Días)</div>
-                      <div className="text-3xl font-black text-emerald-700 mt-1">
-                        {adminData.devices.filter(d => d.computed?.status === 'LICENSED').length}
-                      </div>
+                      <div className="text-3xl font-black text-emerald-700 mt-1">{licensedCount}</div>
+                      <div className="text-[11px] font-semibold text-emerald-700/80 mt-1">📺 {withListCount} con lista cargada</div>
                     </div>
-                    <div className="bg-white p-5 rounded-2xl border border-amber-200 shadow-sm bg-amber-50/30">
-                      <div className="text-xs font-bold text-amber-600 uppercase">En Periodo de Prueba</div>
-                      <div className="text-3xl font-black text-amber-700 mt-1">
-                        {adminData.devices.filter(d => d.computed?.status === 'TRIAL').length}
+                    <div
+                      onClick={() => setDeviceFilter('PROSPECTS')}
+                      className="bg-white p-5 rounded-2xl border border-violet-200 shadow-sm bg-violet-50/30 cursor-pointer hover:border-violet-400 transition"
+                    >
+                      <div className="text-xs font-bold text-violet-600 uppercase">Posibles Clientes (Sin lista)</div>
+                      <div className="text-3xl font-black text-violet-700 mt-1">{prospectsCount}</div>
+                      <div className="text-[11px] font-semibold text-violet-600/80 mt-1">🎯 Clic para filtrar</div>
+                    </div>
+                    <div
+                      onClick={() => setDeviceFilter('GHOSTS')}
+                      className="bg-white p-5 rounded-2xl border border-amber-200 shadow-sm bg-amber-50/30 cursor-pointer hover:border-amber-400 transition"
+                    >
+                      <div className="text-xs font-bold text-amber-600 uppercase">Fantasmas / Pruebas</div>
+                      <div className="text-3xl font-black text-amber-700 mt-1">{ghostsCount}</div>
+                      <div className="text-[11px] font-semibold text-amber-700/80 mt-1">🤖 Visitas únicas o bots</div>
+                    </div>
+                  </div>
+
+                  {/* SECCIÓN COMUNICADO MASIVO A LA APP */}
+                  <div className="bg-white rounded-2xl shadow-sm border border-violet-200 p-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-black text-slate-800">📢 Mensaje Interno Masivo (Broadcast a la App)</h3>
+                        <p className="text-xs text-slate-500">Aparece automáticamente dentro de la app (sincronización cada 10 segundos)</p>
+                      </div>
+                      {adminData.broadcastMessage?.active ? (
+                        <span className="px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-extrabold">
+                          🟢 ACTIVO ({adminData.broadcastMessage.audience === 'NO_PLAYLIST' ? 'Solo sin lista' : adminData.broadcastMessage.audience === 'TRIAL' ? 'Solo en prueba' : 'Todas'})
+                        </span>
+                      ) : (
+                        <span className="px-3 py-1 rounded-full bg-slate-100 text-slate-500 text-[11px] font-bold">
+                          ⚪ Inactivo
+                        </span>
+                      )}
+                    </div>
+
+                    {adminData.broadcastMessage?.active && adminData.broadcastMessage?.text && (
+                      <div className="p-3 rounded-xl bg-violet-50 border border-violet-200 text-xs text-violet-900">
+                        <strong className="uppercase text-[10px] text-violet-700 block mb-0.5">Vista previa publicada actualmente:</strong>
+                        {adminData.broadcastMessage.text}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 text-xs">
+                      <div className="lg:col-span-6">
+                        <textarea
+                          rows="2"
+                          placeholder="Ej: ¡Bienvenido a Full Premium TvGo! Solicita tu prueba o activación directa por WhatsApp +56 9 7942 9123."
+                          value={broadcastText}
+                          onChange={e => setBroadcastText(e.target.value)}
+                          className="w-full p-2.5 rounded-xl border border-slate-300 text-xs"
+                        />
+                      </div>
+                      <div className="lg:col-span-6 flex flex-wrap items-center gap-2">
+                        <select
+                          value={broadcastAudience}
+                          onChange={e => setBroadcastAudience(e.target.value)}
+                          className="px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white"
+                        >
+                          <option value="NO_PLAYLIST">Solo pantallas SIN lista (Posibles clientes)</option>
+                          <option value="ALL">Todas las pantallas</option>
+                          <option value="TRIAL">Solo en periodo de Prueba</option>
+                        </select>
+                        <select
+                          value={broadcastStyle}
+                          onChange={e => setBroadcastStyle(e.target.value)}
+                          className="px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white"
+                        >
+                          <option value="MODAL">Ventana destacada (Modal)</option>
+                          <option value="BANNER">Banner superior</option>
+                        </select>
+                        <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer px-2">
+                          <input
+                            type="checkbox"
+                            checked={broadcastShowWhatsApp}
+                            onChange={e => setBroadcastShowWhatsApp(e.target.checked)}
+                          />
+                          Mostrar WhatsApp (+56979429123)
+                        </label>
+                        <div className="flex items-center gap-2 ml-auto">
+                          <button
+                            type="button"
+                            disabled={loading}
+                            onClick={() => handleSaveBroadcast(true)}
+                            className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-bold shadow"
+                          >
+                            📢 Publicar Mensaje
+                          </button>
+                          {adminData.broadcastMessage?.active && (
+                            <button
+                              type="button"
+                              disabled={loading}
+                              onClick={() => handleSaveBroadcast(false)}
+                              className="px-3 py-2 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold"
+                            >
+                              Desactivar
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -501,18 +756,26 @@
                   <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
-                        <h3 className="text-base font-black text-slate-800">Lista de Teclas Inteligentes / Dispositivos</h3>
-                        <p className="text-xs text-slate-500">Administra accesos, vencimientos, mensajes y listas de tus clientes</p>
+                        <h3 className="text-base font-black text-slate-800">Lista de Pantallas / Dispositivos</h3>
+                        <p className="text-xs text-slate-500">Origen aproximado, actividad, vencimientos, mensajes y listas de tus clientes</p>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <input
                           type="text"
-                          placeholder="Buscar por ID, nota o cliente..."
+                          placeholder="Buscar por ID, país, ciudad, IP, nota..."
                           value={searchReseller}
                           onChange={e => setSearchReseller(e.target.value)}
                           className="px-3.5 py-2 rounded-xl border border-slate-300 text-xs w-64"
                         />
+                        <button
+                          type="button"
+                          onClick={() => handleCleanupGhosts('GHOSTS_ONLY')}
+                          className="px-3.5 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-800 text-xs font-bold"
+                          title="Eliminar solo pantallas de prueba/bot sin lista ni nota"
+                        >
+                          🧹 Limpiar fantasmas ({ghostsCount})
+                        </button>
                         <button
                           onClick={() => {
                             setTargetDeviceId('');
@@ -527,6 +790,29 @@
                       </div>
                     </div>
 
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      {[
+                        { key: 'ALL', label: `Todas (${adminData.devices.length})` },
+                        { key: 'ONLINE', label: `🟢 En línea (${onlineCount})` },
+                        { key: 'PROSPECTS', label: `🎯 Posibles clientes (${prospectsCount})` },
+                        { key: 'WITH_LIST', label: `📺 Con lista (${withListCount})` },
+                        { key: 'GHOSTS', label: `🤖 Fantasmas (${ghostsCount})` }
+                      ].map(tab => (
+                        <button
+                          key={tab.key}
+                          type="button"
+                          onClick={() => setDeviceFilter(tab.key)}
+                          className={`px-3 py-1.5 rounded-xl font-bold transition ${
+                            deviceFilter === tab.key
+                              ? 'bg-violet-600 text-white shadow-sm'
+                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+
                     <div className="overflow-x-auto">
                       <table className="w-full text-left text-xs">
                         <thead className="bg-slate-100 text-slate-600 uppercase text-[10px] font-bold">
@@ -534,8 +820,9 @@
                             <th className="p-3 rounded-l-xl">Estado</th>
                             <th className="p-3">ID Dispositivo (MAC)</th>
                             <th className="p-3">PIN Fijo</th>
-                            <th className="p-3">Vencimiento (Caducidad)</th>
-                            <th className="p-3">Dispositivo</th>
+                            <th className="p-3">Origen / Ubicación</th>
+                            <th className="p-3">Dispositivo / Actividad</th>
+                            <th className="p-3">Vencimiento</th>
                             <th className="p-3">Nota / Cliente</th>
                             <th className="p-3">Lista Asignada</th>
                             <th className="p-3 rounded-r-xl text-right">Acciones</th>
@@ -544,14 +831,19 @@
                         <tbody className="divide-y divide-slate-100">
                           {filteredResellerDevices.map(dev => {
                             const isLicensed = dev.computed?.status === 'LICENSED';
+                            const online = isDeviceOnline(dev);
+                            const ghost = isGhostDevice(dev);
                             return (
                               <tr key={dev.deviceId} className="hover:bg-slate-50">
                                 <td className="p-3">
-                                  <span className={`px-2 py-0.5 rounded-full font-bold text-[9px] ${
+                                  <span className={`px-2 py-0.5 rounded-full font-bold text-[9px] inline-block ${
                                     isLicensed ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
                                   }`}>
                                     {isLicensed ? '✔ Activado' : '⏳ Prueba'}
                                   </span>
+                                  {online && (
+                                    <div className="text-[10px] font-bold text-emerald-600 mt-1">🟢 En línea</div>
+                                  )}
                                 </td>
                                 <td className="p-3 font-mono font-bold text-violet-700">
                                   {dev.deviceId}
@@ -563,10 +855,41 @@
                                 </td>
                                 <td className="p-3 font-mono font-bold text-slate-700">{dev.devicePin || '----'}</td>
                                 <td className="p-3">
+                                  {dev.geo?.country ? (
+                                    <div>
+                                      <div className="font-bold text-slate-800">
+                                        {countryCodeToFlag(dev.geo.countryCode)} {[dev.geo.city, dev.geo.country].filter(Boolean).join(', ')}
+                                      </div>
+                                      <div className="text-[10px] text-slate-400 font-mono">
+                                        {dev.lastIp || ''}{dev.geo.isp ? ` • ${dev.geo.isp}` : ''}
+                                      </div>
+                                    </div>
+                                  ) : dev.lastIp ? (
+                                    <div>
+                                      <div className="text-slate-600 font-mono font-semibold">🌐 {dev.lastIp}</div>
+                                      <div className="text-[10px] text-slate-400">Ubicación pendiente</div>
+                                    </div>
+                                  ) : (
+                                    <span className="text-[11px] text-slate-400 italic">Sin datos aún (esperando reconexión)</span>
+                                  )}
+                                </td>
+                                <td className="p-3">
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <span className="font-semibold text-slate-700">{dev.deviceModel || dev.detectedPlatform || 'Smart TV'}</span>
+                                    {ghost && (
+                                      <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 font-bold text-[9px]">
+                                        🤖 Bot/Prueba
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[10px] text-slate-400 mt-0.5">
+                                    Visitas: <strong>{dev.visitsCount || 1}</strong> • {formatRelativeTime(dev.lastSeenAt)}
+                                  </div>
+                                </td>
+                                <td className="p-3">
                                   <div className="font-bold text-slate-800">{formatDateFriendly(dev.computed?.expiresAt)}</div>
                                   <div className="text-[10px] text-slate-500 font-mono">({dev.computed?.daysLeft} días restantes)</div>
                                 </td>
-                                <td className="p-3 text-slate-500">{dev.deviceModel || 'Smart TV'}</td>
                                 <td className="p-3 font-bold text-slate-800">{dev.clientNote || 'Sin nota'}</td>
                                 <td className="p-3 text-slate-600">
                                   {dev.playlist ? (
@@ -1006,6 +1329,28 @@
                       className="w-full p-3 rounded-xl border border-slate-300 text-xs"
                     />
                     <p className="text-[10px] text-slate-400 mt-1">Deja el texto en blanco para borrar el mensaje de la pantalla.</p>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Formato en pantalla</label>
+                      <select
+                        value={messageStyle}
+                        onChange={e => setMessageStyle(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white"
+                      >
+                        <option value="MODAL">Ventana destacada (Modal)</option>
+                        <option value="BANNER">Banner superior</option>
+                      </select>
+                    </div>
+                    <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer pt-1">
+                      <input
+                        type="checkbox"
+                        checked={messageShowWhatsApp}
+                        onChange={e => setMessageShowWhatsApp(e.target.checked)}
+                      />
+                      Incluir contacto de WhatsApp (+56979429123)
+                    </label>
                   </div>
 
                   <div className="pt-2 flex gap-2">

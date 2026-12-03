@@ -333,6 +333,7 @@ function App() {
 
   const [adminNotice, setAdminNotice] = useState(null);
   const [dismissedNotice, setDismissedNotice] = useState(false);
+  const lastNoticeKeyRef = useRef('');
 
   const [favorites, setFavorites] = useState(() => {
     try {
@@ -455,7 +456,7 @@ function App() {
     else enterFullscreen();
   };
 
-  const APP_VERSION = '6.1';
+  const APP_VERSION = '6.2';
   const connectingRef = useRef(false);
 
   const fetchJsonViaProxy = async (actionUrl, retries = 2) => {
@@ -648,18 +649,28 @@ function App() {
     return null;
   };
 
-  const syncWithServer = async (autoConnect = true) => {
+  const syncWithServer = async (autoConnect = true, isSessionStart = false) => {
     const savedPlaylist = getSavedPlaylistLocal();
     const savedPin = (() => {
       try { return localStorage.getItem('tvgo_device_pin') || ''; } catch (_) { return ''; }
     })();
 
     try {
+      const screenSize = (window.screen && window.screen.width && window.screen.height)
+        ? `${window.screen.width}x${window.screen.height}`
+        : '';
       const res = await fetch('/api/device/init', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           deviceId,
+          isSessionStart: Boolean(isSessionStart),
+          clientHints: {
+            screenSize,
+            isAutomated: Boolean(navigator.webdriver),
+            hasTizen: Boolean(window.tizen),
+            hasWebOS: Boolean(window.webOS)
+          },
           ...(savedPin && /^\d{4}$/.test(savedPin) ? { savedPin } : {}),
           ...(savedPlaylist ? { savedPlaylist } : {})
         })
@@ -681,10 +692,15 @@ function App() {
         }
       }
 
-      if (data.adminNotice?.active && data.adminNotice?.text) {
+      if (data.adminNotice && data.adminNotice.active && data.adminNotice.text) {
+        const noticeKey = `${data.adminNotice.target || ''}|${data.adminNotice.style || ''}|${data.adminNotice.updatedAt || ''}|${data.adminNotice.text}`;
         setAdminNotice(data.adminNotice);
-        setDismissedNotice(false);
+        if (lastNoticeKeyRef.current !== noticeKey) {
+          lastNoticeKeyRef.current = noticeKey;
+          setDismissedNotice(false);
+        }
       } else {
+        lastNoticeKeyRef.current = '';
         setAdminNotice(null);
       }
 
@@ -726,10 +742,10 @@ function App() {
     } catch (_) {}
 
     registerTizenRemoteKeys();
-    syncWithServer(true);
+    syncWithServer(true, true);
     // Polling cada 10 segundos: si aún no entra, conecta automáticamente apenas se cargue la lista desde el portal
     const interval = setInterval(() => {
-      syncWithServer(!authRef.current);
+      syncWithServer(!authRef.current, false);
     }, 10000);
     return () => clearInterval(interval);
   }, []);
@@ -1265,22 +1281,87 @@ function App() {
       </header>
       )}
 
-      {/* BANNER DE MENSAJE PERSONALIZADO O COMUNICADO GLOBAL */}
-      {adminNotice && !dismissedNotice && (
-        <div className="bg-gradient-to-r from-violet-900 via-indigo-900 to-purple-900 border-b border-violet-500/50 px-4 py-3 flex items-center justify-between text-xs text-white shadow-2xl animate-fade-in">
-          <div className="flex items-center gap-3 max-w-4xl mx-auto">
+      {/* BANNER O MODAL DE MENSAJE PERSONALIZADO / COMUNICADO GLOBAL */}
+      {adminNotice && !dismissedNotice && adminNotice.style === 'MODAL' && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="max-w-lg w-full bg-[#0F1426] border border-violet-500/60 rounded-3xl p-6 shadow-2xl text-white space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <span className="text-2xl">📢</span>
+                <h3 className="text-base sm:text-lg font-black text-violet-200">
+                  Mensaje de Full Premium TvGo
+                </h3>
+              </div>
+              <button
+                onClick={() => setDismissedNotice(true)}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-bold"
+              >
+                ✕
+              </button>
+            </div>
+
+            <p className="text-sm sm:text-base text-slate-100 leading-relaxed whitespace-pre-line">
+              {adminNotice.text}
+            </p>
+
+            {adminNotice.showWhatsApp && (
+              <div className="p-3.5 rounded-2xl bg-emerald-950/60 border border-emerald-500/40 flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs text-emerald-200">
+                  <span className="block font-bold uppercase text-[10px] text-emerald-400">Soporte y Activaciones WhatsApp</span>
+                  <span className="font-mono font-bold text-sm text-white">+56 9 7942 9123</span>
+                  <span className="block text-[11px] text-emerald-300/80 mt-0.5">Tu ID: {deviceId}</span>
+                </div>
+                <a
+                  href={`https://wa.me/56979429123?text=${encodeURIComponent(`Hola! Vi el aviso en Full Premium TvGo. Mi pantalla es ${deviceId} (PIN ${devicePin})`)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold transition"
+                >
+                  💬 Abrir WhatsApp
+                </a>
+              </div>
+            )}
+
+            <div className="pt-1 flex justify-end">
+              <button
+                autoFocus
+                onClick={() => setDismissedNotice(true)}
+                className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white text-sm font-black shadow-lg transition"
+              >
+                Entendido
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {adminNotice && !dismissedNotice && adminNotice.style !== 'MODAL' && (
+        <div className="bg-gradient-to-r from-violet-900 via-indigo-900 to-purple-900 border-b border-violet-500/50 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-white shadow-2xl animate-fade-in">
+          <div className="flex items-center gap-3 max-w-4xl">
             <span className="text-xl animate-bounce">📢</span>
             <span className="font-semibold leading-relaxed">
               <strong className="text-violet-200 uppercase font-black mr-1">Mensaje Full Premium:</strong>
               {adminNotice.text}
             </span>
           </div>
-          <button
-            onClick={() => setDismissedNotice(true)}
-            className="px-2.5 py-1 rounded-lg bg-black/40 hover:bg-black/60 text-slate-300 hover:text-white text-xs font-bold"
-          >
-            ✕
-          </button>
+          <div className="flex items-center gap-2 ml-auto">
+            {adminNotice.showWhatsApp && (
+              <a
+                href={`https://wa.me/56979429123?text=${encodeURIComponent(`Hola! Vi el aviso en Full Premium TvGo. Mi pantalla es ${deviceId}`)}`}
+                target="_blank"
+                rel="noreferrer"
+                className="px-2.5 py-1 rounded-full bg-emerald-600/90 hover:bg-emerald-500 text-white text-[11px] font-bold whitespace-nowrap transition"
+              >
+                💬 WhatsApp +56 9 7942 9123
+              </a>
+            )}
+            <button
+              onClick={() => setDismissedNotice(true)}
+              className="px-2.5 py-1 rounded-lg bg-black/40 hover:bg-black/60 text-slate-300 hover:text-white text-xs font-bold"
+            >
+              ✕
+            </button>
+          </div>
         </div>
       )}
 

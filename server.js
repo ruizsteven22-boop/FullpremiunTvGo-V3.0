@@ -11,7 +11,7 @@ const { spawn } = require('child_process');
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 
-const SERVER_APP_VERSION = '6.1';
+const SERVER_APP_VERSION = '6.2';
 
 let ffmpegPath = null;
 try {
@@ -132,6 +132,9 @@ const defaultDb = {
   broadcastMessage: {
     text: '',
     active: false,
+    audience: 'ALL', // 'ALL' | 'NO_PLAYLIST' | 'TRIAL'
+    style: 'BANNER', // 'BANNER' | 'MODAL'
+    showWhatsApp: true,
     updatedAt: Date.now()
   },
   devices: {},
@@ -148,7 +151,7 @@ function loadDb() {
     const parsed = JSON.parse(content);
     return {
       settings: { ...defaultDb.settings, ...(parsed.settings || {}) },
-      broadcastMessage: parsed.broadcastMessage || defaultDb.broadcastMessage,
+      broadcastMessage: { ...defaultDb.broadcastMessage, ...(parsed.broadcastMessage || {}) },
       devices: parsed.devices || {},
       licenses: parsed.licenses || {}
     };
@@ -452,6 +455,212 @@ function isValidPlaylistObject(pl) {
   return false;
 }
 
+const IP_GEO_TTL_MS = 24 * 60 * 60 * 1000;
+const ipGeoCache = new Map();
+const ipGeoInFlight = new Set();
+
+function normalizeIp(raw) {
+  let ip = String(raw || '').trim();
+  if (!ip) return '';
+  if (ip.startsWith('::ffff:')) ip = ip.slice(7);
+  // Remover puerto si viene en IPv4:port
+  if (/^\d{1,3}(\.\d{1,3}){3}:\d+$/.test(ip)) {
+    ip = ip.split(':')[0];
+  }
+  return ip;
+}
+
+function extractClientIp(req) {
+  const cfIp = req.headers['cf-connecting-ip'];
+  if (cfIp) return normalizeIp(String(cfIp).split(',')[0]);
+  const xff = req.headers['x-forwarded-for'];
+  if (xff) return normalizeIp(String(xff).split(',')[0]);
+  return normalizeIp(req.ip || req.socket?.remoteAddress || '');
+}
+
+function detectPlatform(ua, hints) {
+  const safeUa = String(ua || '');
+  const h = (hints && typeof hints === 'object') ? hints : {};
+
+  if (h.isAutomated || /HeadlessChrome|Playwright|Puppeteer|bot|crawler|spider|curl|wget|Lighthouse|Pingdom|UptimeRobot/i.test(safeUa)) {
+    return { label: 'Bot / Prueba', isLikelyBot: true };
+  }
+  if (h.hasTizen || /Tizen|SMART-TV|SamsungBrowser.*TV/i.test(safeUa)) {
+    return { label: 'Samsung Smart TV', isLikelyBot: false };
+  }
+  if (h.hasWebOS || /Web0S|webOS|NetCast/i.test(safeUa)) {
+    return { label: 'LG Smart TV', isLikelyBot: false };
+  }
+  if (/Android TV|AFT|BRAVIA|MIBOX|Chromecast|SHIELD|TvGoAndroidTV/i.test(safeUa) || (/Android/i.test(safeUa) && !/Mobile/i.test(safeUa) && /TV|wv/i.test(safeUa))) {
+    return { label: 'Google TV / Android TV', isLikelyBot: false };
+  }
+  if (/Android/i.test(safeUa)) {
+    return { label: 'Android Móvil', isLikelyBot: false };
+  }
+  if (/iPhone|iPad|iPod/i.test(safeUa)) {
+    return { label: 'iPhone / iPad', isLikelyBot: false };
+  }
+  if (/Windows/i.test(safeUa)) {
+    return { label: 'PC Windows', isLikelyBot: false };
+  }
+  if (/Macintosh|Mac OS X/i.test(safeUa)) {
+    return { label: 'Mac', isLikelyBot: false };
+  }
+  if (/Linux/i.test(safeUa)) {
+    return { label: 'Linux / Smart Box', isLikelyBot: false };
+  }
+  return { label: 'Navegador Web', isLikelyBot: false };
+}
+
+function fetchJsonWithTimeout(targetUrl, timeoutMs = 3000) {
+  return new Promise((resolve) => {
+    try {
+      const parsed = new URL(targetUrl);
+      const client = parsed.protocol === 'https:' ? https : http;
+      const reqObj = client.get(targetUrl, { timeout: timeoutMs }, (resp) => {
+        if (resp.statusCode < 200 || resp.statusCode >= 300) {
+          resp.resume();
+          return resolve(null);
+        }
+        let body = '';
+        resp.on('data', (chunk) => {
+          if (body.length < 32768) body += chunk;
+        });
+        resp.on('end', () => {
+          try {
+            resolve(JSON.parse(body));
+          } catch (_) {
+            resolve(null);
+          }
+        });
+      });
+      reqObj.on('timeout', () => {
+        reqObj.destroy();
+        resolve(null);
+      });
+      reqObj.on('error', () => resolve(null));
+    } catch (_) {
+      resolve(null);
+    }
+  });
+}
+
+async function lookupIpGeo(ip, reqHeaders) {
+  if (!ip || isPrivateOrBlockedHost(ip)) return null;
+
+  const cached = ipGeoCache.get(ip);
+  if (cached && (Date.now() - cached.updatedAt) < IP_GEO_TTL_MS) {
+    return cached;
+  }
+
+  let geo = null;
+  const primary = await fetchJsonWithTimeout(`https://ipwho.is/${encodeURIComponent(ip)}`, 3000);
+  if (primary && primary.success === true && primary.country) {
+    geo = {
+      ip,
+      country: String(primary.country || ''),
+      countryCode: String(primary.country_code || ''),
+      region: String(primary.region || ''),
+      city: String(primary.city || ''),
+      isp: String(primary.connection?.isp || ''),
+      updatedAt: Date.now()
+    };
+  } else {
+    const fallback = await fetchJsonWithTimeout(`http://ip-api.com/json/${encodeURIComponent(ip)}?fields=status,country,countryCode,regionName,city,isp`, 3000);
+    if (fallback && fallback.status === 'success' && fallback.country) {
+      geo = {
+        ip,
+        country: String(fallback.country || ''),
+        countryCode: String(fallback.countryCode || ''),
+        region: String(fallback.regionName || ''),
+        city: String(fallback.city || ''),
+        isp: String(fallback.isp || ''),
+        updatedAt: Date.now()
+      };
+    } else if (reqHeaders && reqHeaders['cf-ipcountry']) {
+      const cfCountry = String(reqHeaders['cf-ipcountry']).trim().toUpperCase();
+      if (cfCountry && cfCountry !== 'XX' && cfCountry !== 'T1') {
+        geo = {
+          ip,
+          country: cfCountry,
+          countryCode: cfCountry,
+          region: '',
+          city: '',
+          isp: '',
+          updatedAt: Date.now()
+        };
+      }
+    }
+  }
+
+  if (geo) {
+    if (ipGeoCache.size >= 500) {
+      const firstKey = ipGeoCache.keys().next().value;
+      if (firstKey) ipGeoCache.delete(firstKey);
+    }
+    ipGeoCache.set(ip, geo);
+  }
+  return geo;
+}
+
+function enrichDeviceGeoAsync(deviceId, ip, reqHeaders) {
+  if (!deviceId || !ip || isPrivateOrBlockedHost(ip)) return;
+  const inflightKey = `${deviceId}|${ip}`;
+  if (ipGeoInFlight.has(inflightKey)) return;
+  ipGeoInFlight.add(inflightKey);
+
+  lookupIpGeo(ip, reqHeaders)
+    .then((geo) => {
+      if (!geo) return;
+      const freshDb = loadDb();
+      const target = freshDb.devices[deviceId];
+      if (!target) return;
+      target.geo = geo;
+      saveDb(freshDb);
+    })
+    .catch(() => {})
+    .finally(() => {
+      ipGeoInFlight.delete(inflightKey);
+    });
+}
+
+function resolveAdminNoticeForDevice(device, db) {
+  if (device && device.customMessage && String(device.customMessage).trim()) {
+    return {
+      text: String(device.customMessage).trim(),
+      active: true,
+      target: 'PRIVATE',
+      style: device.customMessageStyle === 'BANNER' ? 'BANNER' : 'MODAL',
+      showWhatsApp: device.customMessageShowWhatsApp !== false,
+      updatedAt: device.customMessageUpdatedAt || device.lastSeenAt || 0
+    };
+  }
+
+  const bm = db && db.broadcastMessage;
+  if (bm && bm.active && bm.text && String(bm.text).trim()) {
+    const audience = bm.audience || 'ALL';
+    let applies = true;
+    if (audience === 'NO_PLAYLIST') {
+      applies = !(device && device.playlist);
+    } else if (audience === 'TRIAL') {
+      applies = computeAccess(device, db.settings).status === 'TRIAL';
+    }
+    if (applies) {
+      return {
+        text: String(bm.text).trim(),
+        active: true,
+        target: 'BROADCAST',
+        audience,
+        style: bm.style === 'MODAL' ? 'MODAL' : 'BANNER',
+        showWhatsApp: Boolean(bm.showWhatsApp),
+        updatedAt: bm.updatedAt || 0
+      };
+    }
+  }
+
+  return { text: '', active: false };
+}
+
 // 1. INICIALIZACIÓN DE LA PANTALLA
 app.post('/api/device/init', deviceSyncLimiter, (req, res) => {
   try {
@@ -463,6 +672,12 @@ app.post('/api/device/init', deviceSyncLimiter, (req, res) => {
       ? payload.savedPin.trim()
       : null;
     const savedPlaylist = isValidPlaylistObject(payload.savedPlaylist) ? payload.savedPlaylist : null;
+
+    const ip = extractClientIp(req);
+    const ua = String(req.headers['user-agent'] || '').slice(0, 240);
+    const hints = (payload.clientHints && typeof payload.clientHints === 'object') ? payload.clientHints : {};
+    const platform = detectPlatform(ua, hints);
+    const screenSize = String(hints.screenSize || '').slice(0, 30);
 
     const db = loadDb();
     let device = db.devices[deviceId];
@@ -478,18 +693,45 @@ app.post('/api/device/init', deviceSyncLimiter, (req, res) => {
         clientType: payload.clientType === 'EXTERNAL' ? 'EXTERNAL' : 'OFFICIAL',
         providerLabel: payload.providerLabel || 'Full Premium TvGo',
         username: savedPlaylist?.username || payload.username || null,
-        deviceModel: payload.deviceModel || 'Smart TV / PC',
+        deviceModel: payload.deviceModel || platform.label,
         clientNote: payload.clientNote || '',
         playlist: savedPlaylist,
         playlistClearedAt: null,
         licenseCode: null,
         licenseEndsAt: null,
         customMessage: null,
-        blockedManually: false
+        blockedManually: false,
+        lastIp: ip,
+        userAgent: ua,
+        detectedPlatform: platform.label,
+        isLikelyBot: platform.isLikelyBot,
+        screenSize,
+        visitsCount: 1,
+        lastSessionStartAt: now,
+        geo: null
       };
       db.devices[deviceId] = device;
     } else {
+      const prevLastSeen = device.lastSeenAt || 0;
       device.lastSeenAt = now;
+      const isNewVisit = (payload.isSessionStart === true && (now - (device.lastSessionStartAt || 0)) > 15000)
+        || (now - prevLastSeen > 5 * 60 * 1000);
+      if (isNewVisit) {
+        device.visitsCount = (device.visitsCount || 1) + 1;
+        device.lastSessionStartAt = now;
+      } else if (!device.visitsCount) {
+        device.visitsCount = 1;
+      }
+
+      device.lastIp = ip;
+      device.userAgent = ua;
+      device.detectedPlatform = platform.label;
+      device.isLikelyBot = platform.isLikelyBot;
+      if (screenSize) device.screenSize = screenSize;
+      if (!device.deviceModel || device.deviceModel === 'Smart TV / PC') {
+        device.deviceModel = platform.label;
+      }
+
       if (!device.devicePin) {
         device.devicePin = savedPin || Math.floor(1000 + Math.random() * 9000).toString();
       }
@@ -503,6 +745,10 @@ app.post('/api/device/init', deviceSyncLimiter, (req, res) => {
     }
 
     saveDb(db);
+    if (ip && !isPrivateOrBlockedHost(ip) && (!device.geo || !device.geo.country || device.geo.ip !== ip)) {
+      enrichDeviceGeoAsync(deviceId, ip, req.headers);
+    }
+
     const access = computeAccess(device, db.settings);
 
     return res.status(200).json({
@@ -515,7 +761,7 @@ app.post('/api/device/init', deviceSyncLimiter, (req, res) => {
       playlistCleared: Boolean(device.playlistClearedAt && !device.playlist),
       access,
       pricing: db.settings,
-      adminNotice: device.customMessage ? { text: device.customMessage, active: true, target: 'PRIVATE' } : db.broadcastMessage,
+      adminNotice: resolveAdminNoticeForDevice(device, db),
       exchange: {
         base: 'CLP',
         rates: { CLP: 1, PEN: 0.00395, USD: 0.00105, EUR: 0.00097, ARS: 1.05, MXN: 0.021, COP: 4.45, BRL: 0.0059 }
@@ -542,7 +788,7 @@ app.get('/api/device/config', deviceSyncLimiter, (req, res) => {
     deviceModel: device.deviceModel,
     clientNote: device.clientNote,
     playlist: device.playlist || null,
-    adminNotice: device.customMessage ? { text: device.customMessage, active: true, target: 'PRIVATE' } : db.broadcastMessage,
+    adminNotice: resolveAdminNoticeForDevice(device, db),
     access: computeAccess(device, db.settings)
   });
 });
@@ -561,16 +807,19 @@ app.post('/api/admin/login', authLimiter, (req, res) => {
   setAdminCookie(req, res, token);
 
   const db = loadDb();
-  const deviceList = Object.values(db.devices).map(dev => ({
-    ...dev,
-    computed: computeAccess(dev, db.settings)
-  }));
+  const deviceList = Object.values(db.devices)
+    .map(dev => ({
+      ...dev,
+      computed: computeAccess(dev, db.settings)
+    }))
+    .sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
 
   return res.status(200).json({
     ok: true,
     role: 'ADMIN',
     devices: deviceList,
     settings: db.settings,
+    broadcastMessage: db.broadcastMessage,
     licenses: Object.values(db.licenses)
   });
 });
@@ -580,15 +829,19 @@ app.get('/api/admin/session', (req, res) => {
     return res.status(401).json({ ok: false, error: 'Sesión no válida' });
   }
   const db = loadDb();
-  const deviceList = Object.values(db.devices).map(dev => ({
-    ...dev,
-    computed: computeAccess(dev, db.settings)
-  }));
+  const deviceList = Object.values(db.devices)
+    .map(dev => ({
+      ...dev,
+      computed: computeAccess(dev, db.settings)
+    }))
+    .sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
+
   return res.status(200).json({
     ok: true,
     role: 'ADMIN',
     devices: deviceList,
     settings: db.settings,
+    broadcastMessage: db.broadcastMessage,
     licenses: Object.values(db.licenses)
   });
 });
@@ -732,7 +985,10 @@ app.post('/api/admin/device-action', (req, res) => {
         device.devicePin = String(payload.devicePin).trim();
       }
     } else if (action === 'SEND_MESSAGE') {
-      device.customMessage = payload.text ? String(payload.text).trim() : null;
+      device.customMessage = payload.text ? String(payload.text).trim().slice(0, 600) : null;
+      device.customMessageStyle = payload.style === 'BANNER' ? 'BANNER' : 'MODAL';
+      device.customMessageShowWhatsApp = payload.showWhatsApp !== false;
+      device.customMessageUpdatedAt = now;
     } else if (action === 'RESET_TRIAL') {
       device.firstSeenAt = now;
       device.licenseEndsAt = null;
@@ -746,6 +1002,75 @@ app.post('/api/admin/device-action', (req, res) => {
 
     saveDb(db);
     return res.status(200).json({ ok: true, device, access: computeAccess(device, db.settings) });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// 6B. COMUNICADO GLOBAL / MASIVO A PANTALLAS
+app.post('/api/admin/broadcast', (req, res) => {
+  if (!isAdminRequest(req)) {
+    return res.status(401).json({ error: 'Acceso no autorizado' });
+  }
+  try {
+    const payload = req.body || {};
+    const text = String(payload.text || '').trim().slice(0, 600);
+    const audience = ['ALL', 'NO_PLAYLIST', 'TRIAL'].includes(payload.audience) ? payload.audience : 'ALL';
+    const style = payload.style === 'MODAL' ? 'MODAL' : 'BANNER';
+    const showWhatsApp = Boolean(payload.showWhatsApp);
+    const active = Boolean(payload.active && text);
+
+    const db = loadDb();
+    db.broadcastMessage = {
+      text,
+      active,
+      audience,
+      style,
+      showWhatsApp,
+      updatedAt: Date.now()
+    };
+    saveDb(db);
+
+    return res.status(200).json({ ok: true, broadcastMessage: db.broadcastMessage });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// 6C. LIMPIAR PANTALLAS FANTASMA / PRUEBAS SIN LISTA
+app.post('/api/admin/cleanup-ghosts', (req, res) => {
+  if (!isAdminRequest(req)) {
+    return res.status(401).json({ error: 'Acceso no autorizado' });
+  }
+  try {
+    const payload = req.body || {};
+    const mode = payload.mode === 'ALL_NO_PLAYLIST' ? 'ALL_NO_PLAYLIST' : 'GHOSTS_ONLY';
+    const db = loadDb();
+    const now = Date.now();
+    const deletedIds = [];
+
+    Object.values(db.devices).forEach((dev) => {
+      if (!dev || !dev.deviceId) return;
+      if (dev.playlist) return;
+      if (dev.clientNote && String(dev.clientNote).trim()) return;
+      if (computeAccess(dev, db.settings).status === 'LICENSED') return;
+
+      const isGhost = dev.isLikelyBot === true || (
+        (dev.visitsCount || 1) <= 1 &&
+        ((dev.lastSeenAt || 0) - (dev.firstSeenAt || 0)) < 120000 &&
+        (now - (dev.lastSeenAt || 0)) > 10 * 60 * 1000
+      );
+
+      if (mode === 'ALL_NO_PLAYLIST' || isGhost) {
+        delete db.devices[dev.deviceId];
+        deletedIds.push(dev.deviceId);
+      }
+    });
+
+    if (deletedIds.length > 0) {
+      saveDb(db);
+    }
+    return res.status(200).json({ ok: true, deletedCount: deletedIds.length, deletedIds });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }

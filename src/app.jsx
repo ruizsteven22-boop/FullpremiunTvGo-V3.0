@@ -39,6 +39,17 @@ function getSubzoneFocusables(subzoneName) {
   });
 }
 
+function getFsSubzoneFocusables(fsOverlay, subzoneName) {
+  const zone = fsOverlay ? fsOverlay.querySelector(`[data-fs-subzone="${subzoneName}"]`) : null;
+  if (!zone) return [];
+  const selector = 'button:not(:disabled):not([tabindex="-1"]), a[href]:not([tabindex="-1"]), input:not(:disabled):not([tabindex="-1"]), [tabindex="0"]';
+  return Array.from(zone.querySelectorAll(selector)).filter((el) => {
+    if (el.offsetParent === null) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  });
+}
+
 function focusPlayerDefault() {
   const eps = getSubzoneFocusables('series-episodes');
   if (eps.length > 0) {
@@ -88,27 +99,159 @@ function moveDpadFocus(direction) {
   const fsOverlay = document.querySelector('[data-zone="fs-overlay"]');
 
   if (fsOverlay) {
+    // 1) Popover de Audio o Configuración abierto
+    const popBtns = getFsSubzoneFocusables(fsOverlay, 'fs-popover');
+    if (popBtns.length > 0) {
+      const idx = popBtns.indexOf(active);
+      if (idx === -1) {
+        return focusElementSmooth(popBtns.find((b) => b.getAttribute('data-active') === 'true') || popBtns[0]);
+      }
+      if ((direction === 38 || direction === 37) && idx > 0) return focusElementSmooth(popBtns[idx - 1]);
+      if ((direction === 40 || direction === 39) && idx < popBtns.length - 1) return focusElementSmooth(popBtns[idx + 1]);
+      return true;
+    }
+
+    // 2) Drawer de canales Live en pantalla completa
     const fsCatsEl = fsOverlay.querySelector('[data-zone="fs-live-cats"]');
     const fsChEl = fsOverlay.querySelector('[data-zone="fs-live-channels"]');
-    const currentFsZone = active && active.closest ? active.closest('[data-zone]')?.getAttribute('data-zone') : null;
-
-    if (currentFsZone === 'fs-live-cats' || currentFsZone === 'fs-live-channels') {
-      const list = Array.from(fsOverlay.querySelectorAll(`[data-zone="${currentFsZone}"] button:not(:disabled)`)).filter(el => el.offsetParent !== null);
-      const idx = list.indexOf(active);
-      if (direction === 38 && idx > 0) return focusElementSmooth(list[idx - 1]);
-      if (direction === 40 && idx >= 0 && idx < list.length - 1) return focusElementSmooth(list[idx + 1]);
-      if (direction === 39 && currentFsZone === 'fs-live-cats' && fsChEl) {
-        const chBtns = Array.from(fsChEl.querySelectorAll('button:not(:disabled)'));
-        const target = chBtns.find(b => b.getAttribute('data-active') === 'true') || chBtns[0];
+    if (fsCatsEl || fsChEl) {
+      const currentFsZone = active && active.closest ? active.closest('[data-zone]')?.getAttribute('data-zone') : null;
+      if (currentFsZone === 'fs-live-cats' || currentFsZone === 'fs-live-channels') {
+        const list = Array.from(fsOverlay.querySelectorAll(`[data-zone="${currentFsZone}"] button:not(:disabled)`)).filter(el => el.offsetParent !== null);
+        const idx = list.indexOf(active);
+        if (direction === 38 && idx > 0) return focusElementSmooth(list[idx - 1]);
+        if (direction === 40 && idx >= 0 && idx < list.length - 1) return focusElementSmooth(list[idx + 1]);
+        if (direction === 39 && currentFsZone === 'fs-live-cats' && fsChEl) {
+          const chBtns = Array.from(fsChEl.querySelectorAll('button:not(:disabled)')).filter(el => el.offsetParent !== null);
+          const nonClose = chBtns.filter(b => b.getAttribute('data-role') !== 'close-btn');
+          const target = nonClose.find(b => b.getAttribute('data-active') === 'true') || nonClose[0] || chBtns[0];
+          if (target) return focusElementSmooth(target);
+        }
+        if (direction === 37 && currentFsZone === 'fs-live-channels' && fsCatsEl) {
+          const catBtns = Array.from(fsCatsEl.querySelectorAll('button:not(:disabled)')).filter(el => el.offsetParent !== null);
+          const nonClose = catBtns.filter(b => b.getAttribute('data-role') !== 'close-btn');
+          const target = nonClose.find(b => b.getAttribute('data-active') === 'true') || nonClose[0] || catBtns[0];
+          if (target) return focusElementSmooth(target);
+        }
+        return true;
+      }
+      if (fsChEl) {
+        const chBtns = Array.from(fsChEl.querySelectorAll('button:not(:disabled)')).filter(el => el.offsetParent !== null);
+        const nonClose = chBtns.filter(b => b.getAttribute('data-role') !== 'close-btn');
+        const target = nonClose.find(b => b.getAttribute('data-active') === 'true') || nonClose[0] || chBtns[0];
         if (target) return focusElementSmooth(target);
       }
-      if (direction === 37 && currentFsZone === 'fs-live-channels' && fsCatsEl) {
-        const catBtns = Array.from(fsCatsEl.querySelectorAll('button:not(:disabled)'));
-        const target = catBtns.find(b => b.getAttribute('data-active') === 'true') || catBtns[0];
-        if (target) return focusElementSmooth(target);
-      }
-      return false;
+      return true;
     }
+
+    // 3) Drawer de episodios en pantalla completa (Series)
+    const epDrawer = fsOverlay.querySelector('[data-fs-subzone="fs-ep-drawer"]');
+    if (epDrawer) {
+      const headerBtns = getFsSubzoneFocusables(fsOverlay, 'fs-ep-header');
+      const seasonBtns = getFsSubzoneFocusables(fsOverlay, 'fs-ep-seasons');
+      const epBtns = getFsSubzoneFocusables(fsOverlay, 'fs-ep-list');
+      const curSub = active && active.closest ? active.closest('[data-fs-subzone]')?.getAttribute('data-fs-subzone') : null;
+
+      if (curSub === 'fs-ep-header') {
+        const idx = headerBtns.indexOf(active);
+        if (direction === 37 && idx > 0) return focusElementSmooth(headerBtns[idx - 1]);
+        if (direction === 39 && idx >= 0 && idx < headerBtns.length - 1) return focusElementSmooth(headerBtns[idx + 1]);
+        if (direction === 40) {
+          const target = seasonBtns.find(b => b.getAttribute('data-active') === 'true') || seasonBtns[0]
+            || epBtns.find(b => b.getAttribute('data-active') === 'true') || epBtns[0];
+          if (target) return focusElementSmooth(target);
+        }
+        return true;
+      }
+
+      if (curSub === 'fs-ep-seasons') {
+        const idx = seasonBtns.indexOf(active);
+        if (direction === 37 && idx > 0) return focusElementSmooth(seasonBtns[idx - 1]);
+        if (direction === 39 && idx >= 0 && idx < seasonBtns.length - 1) return focusElementSmooth(seasonBtns[idx + 1]);
+        if (direction === 38 && headerBtns.length > 0) return focusElementSmooth(headerBtns[0]);
+        if (direction === 40 && epBtns.length > 0) {
+          return focusElementSmooth(epBtns.find(b => b.getAttribute('data-active') === 'true') || epBtns[0]);
+        }
+        return true;
+      }
+
+      if (curSub === 'fs-ep-list') {
+        const idx = epBtns.indexOf(active);
+        if (direction === 38) {
+          if (idx > 0) return focusElementSmooth(epBtns[idx - 1]);
+          const target = seasonBtns.find(b => b.getAttribute('data-active') === 'true') || seasonBtns[0] || headerBtns[0];
+          if (target) return focusElementSmooth(target);
+          return true;
+        }
+        if (direction === 40 && idx >= 0 && idx < epBtns.length - 1) return focusElementSmooth(epBtns[idx + 1]);
+        return true;
+      }
+
+      const fallback = epBtns.find(b => b.getAttribute('data-active') === 'true') || epBtns[0]
+        || seasonBtns.find(b => b.getAttribute('data-active') === 'true') || seasonBtns[0]
+        || headerBtns[0];
+      if (fallback) focusElementSmooth(fallback);
+      return true;
+    }
+
+    // 4) Barra inferior Live en pantalla completa
+    const liveBtns = getFsSubzoneFocusables(fsOverlay, 'fs-live-bar');
+    if (liveBtns.length > 0) {
+      const idx = liveBtns.indexOf(active);
+      if (idx === -1) {
+        return focusElementSmooth(liveBtns.find(b => b.getAttribute('data-action') === 'toggle-live-drawer') || liveBtns[0]);
+      }
+      if (direction === 37 && idx > 0) return focusElementSmooth(liveBtns[idx - 1]);
+      if (direction === 39 && idx < liveBtns.length - 1) return focusElementSmooth(liveBtns[idx + 1]);
+      return true;
+    }
+
+    // 5) HUD VOD (Cine / Series) en pantalla completa
+    const vodOrder = ['fs-vod-top', 'fs-ended-prompt', 'fs-vod-row1', 'fs-vod-row2'];
+    const vodRows = vodOrder
+      .map((name) => ({ name, items: getFsSubzoneFocusables(fsOverlay, name) }))
+      .filter((r) => r.items.length > 0);
+    if (vodRows.length > 0) {
+      const curSub = active && active.closest ? active.closest('[data-fs-subzone]')?.getAttribute('data-fs-subzone') : null;
+      const rowIdx = vodRows.findIndex((r) => r.name === curSub);
+      if (rowIdx === -1) {
+        const row1 = vodRows.find((r) => r.name === 'fs-vod-row1') || vodRows[0];
+        const target = row1.items.find((b) => b.getAttribute('data-action') === 'toggle-play') || row1.items[0];
+        if (target) focusElementSmooth(target);
+        return true;
+      }
+      const curRow = vodRows[rowIdx].items;
+      const idx = curRow.indexOf(active);
+      if (direction === 37 && idx > 0) return focusElementSmooth(curRow[idx - 1]);
+      if (direction === 39 && idx >= 0 && idx < curRow.length - 1) return focusElementSmooth(curRow[idx + 1]);
+      if ((direction === 38 && rowIdx > 0) || (direction === 40 && rowIdx < vodRows.length - 1)) {
+        const targetRow = vodRows[direction === 38 ? rowIdx - 1 : rowIdx + 1].items;
+        let best = targetRow[0];
+        try {
+          const ax = active.getBoundingClientRect().left;
+          let bestDist = Infinity;
+          targetRow.forEach((btn) => {
+            const dist = Math.abs(btn.getBoundingClientRect().left - ax);
+            if (dist < bestDist) {
+              bestDist = dist;
+              best = btn;
+            }
+          });
+        } catch (_) {}
+        if (best) return focusElementSmooth(best);
+      }
+      return true;
+    }
+
+    // 6) Fallback para overlay de error en pantalla completa
+    const errBtns = Array.from(fsOverlay.querySelectorAll('button:not(:disabled)')).filter((el) => el.offsetParent !== null);
+    if (errBtns.length > 0) {
+      const idx = errBtns.indexOf(active);
+      if (idx === -1) return focusElementSmooth(errBtns[0]);
+      if ((direction === 37 || direction === 38) && idx > 0) return focusElementSmooth(errBtns[idx - 1]);
+      if ((direction === 39 || direction === 40) && idx < errBtns.length - 1) return focusElementSmooth(errBtns[idx + 1]);
+    }
+    return true;
   }
 
   const currentZoneEl = active && active.closest ? active.closest('[data-zone]') : null;
@@ -599,6 +742,12 @@ function App() {
         document.webkitExitFullscreen();
       }
     } catch (_) {}
+    setTimeout(() => {
+      if (!focusPlayerDefault()) {
+        const ch = getZoneFocusables('channels');
+        if (ch.length > 0) focusElementSmooth(ch.find((el) => el.getAttribute('data-active') === 'true') || ch[0]);
+      }
+    }, 80);
   };
 
   const triggerVideoFullscreen = () => {
@@ -606,7 +755,7 @@ function App() {
     else enterFullscreen();
   };
 
-  const APP_VERSION = '6.6';
+  const APP_VERSION = '6.7';
   const connectingRef = useRef(false);
 
   const fetchJsonViaProxy = async (actionUrl, retries = 2) => {
@@ -2637,6 +2786,9 @@ function VideoPlayer({
   const effectiveDuration = Math.max(serverDurationSec || 0, seekOffsetSec + (Number.isFinite(localDuration) ? localDuration : 0));
   const aspectObj = ASPECT_MODES[aspectIdx] || ASPECT_MODES[0];
 
+  const hudLockRef = useRef(false);
+  hudLockRef.current = Boolean(isPaused || liveDrawerOpen || episodesDrawerOpen || audioMenuOpen || settingsMenuOpen);
+
   const showToast = (msg) => {
     setSeekToast(msg);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -2647,10 +2799,10 @@ function VideoPlayer({
     setHudVisible(true);
     if (hudTimerRef.current) clearTimeout(hudTimerRef.current);
     hudTimerRef.current = setTimeout(() => {
-      if (!isPaused && !liveDrawerOpen && !episodesDrawerOpen && !audioMenuOpen && !settingsMenuOpen) {
+      if (!hudLockRef.current) {
         setHudVisible(false);
       }
-    }, 5000);
+    }, 10000);
   };
 
   useEffect(() => {
@@ -3084,52 +3236,121 @@ function VideoPlayer({
 
   useEffect(() => {
     if (!isFullscreen) return;
-    const onFsKeyDown = (e) => {
-      const code = e.keyCode || e.which;
-      const isBack = code === 4 || code === 461 || code === 10009 || code === 27 || code === 8 || e.key === 'Escape';
-      if (isBack) {
-        if (audioMenuOpen) { e.preventDefault(); setAudioMenuOpen(false); return; }
-        if (settingsMenuOpen) { e.preventDefault(); setSettingsMenuOpen(false); return; }
-        if (episodesDrawerOpen) { e.preventDefault(); setEpisodesDrawerOpen(false); return; }
-        if (liveDrawerOpen) { e.preventDefault(); setLiveDrawerOpen(false); return; }
+    const t = setTimeout(() => {
+      const fsOverlay = document.querySelector('[data-zone="fs-overlay"]');
+      if (!fsOverlay) return;
+      const active = document.activeElement;
+
+      if (audioMenuOpen || settingsMenuOpen) {
+        const popBtns = getFsSubzoneFocusables(fsOverlay, 'fs-popover');
+        if (popBtns.length > 0 && (!active || !popBtns.includes(active))) {
+          focusElementSmooth(popBtns.find((b) => b.getAttribute('data-active') === 'true') || popBtns[0]);
+        }
         return;
       }
-      touchHud();
+
+      if (isLiveMode && liveDrawerOpen) {
+        const inDrawer = active && active.closest && (active.closest('[data-zone="fs-live-cats"]') || active.closest('[data-zone="fs-live-channels"]'));
+        if (!inDrawer) {
+          const chBtns = Array.from(fsOverlay.querySelectorAll('[data-zone="fs-live-channels"] button:not(:disabled)')).filter((el) => el.offsetParent !== null);
+          const nonClose = chBtns.filter((b) => b.getAttribute('data-role') !== 'close-btn');
+          const target = nonClose.find((b) => b.getAttribute('data-active') === 'true') || nonClose[0] || chBtns[0];
+          if (target) focusElementSmooth(target);
+        }
+        return;
+      }
+
+      if (!isLiveMode && episodesDrawerOpen) {
+        const epDrawer = fsOverlay.querySelector('[data-fs-subzone="fs-ep-drawer"]');
+        if (epDrawer && (!active || !epDrawer.contains(active))) {
+          const epBtns = getFsSubzoneFocusables(fsOverlay, 'fs-ep-list');
+          const seasonBtns = getFsSubzoneFocusables(fsOverlay, 'fs-ep-seasons');
+          const headerBtns = getFsSubzoneFocusables(fsOverlay, 'fs-ep-header');
+          const target = epBtns.find((b) => b.getAttribute('data-active') === 'true') || epBtns[0]
+            || seasonBtns.find((b) => b.getAttribute('data-active') === 'true') || seasonBtns[0]
+            || headerBtns[0];
+          if (target) focusElementSmooth(target);
+        }
+        return;
+      }
+
+      if (hudVisible) {
+        if (isLiveMode) {
+          const liveBtns = getFsSubzoneFocusables(fsOverlay, 'fs-live-bar');
+          if (liveBtns.length > 0 && (!active || !liveBtns.includes(active))) {
+            focusElementSmooth(liveBtns.find((b) => b.getAttribute('data-action') === 'toggle-live-drawer') || liveBtns[0]);
+          }
+        } else {
+          const curSub = active && active.closest ? active.closest('[data-fs-subzone]')?.getAttribute('data-fs-subzone') : null;
+          const inVodHud = curSub === 'fs-vod-top' || curSub === 'fs-ended-prompt' || curSub === 'fs-vod-row1' || curSub === 'fs-vod-row2';
+          if (!inVodHud) {
+            const endedBtns = getFsSubzoneFocusables(fsOverlay, 'fs-ended-prompt');
+            if (endedBtns.length > 0) {
+              focusElementSmooth(endedBtns[0]);
+              return;
+            }
+            const row1 = getFsSubzoneFocusables(fsOverlay, 'fs-vod-row1');
+            const target = row1.find((b) => b.getAttribute('data-action') === 'toggle-play') || row1[0]
+              || getFsSubzoneFocusables(fsOverlay, 'fs-vod-row2')[0]
+              || getFsSubzoneFocusables(fsOverlay, 'fs-vod-top')[0];
+            if (target) focusElementSmooth(target);
+          }
+        }
+      }
+    }, 60);
+    return () => clearTimeout(t);
+  }, [isFullscreen, isLiveMode, hudVisible, liveDrawerOpen, episodesDrawerOpen, audioMenuOpen, settingsMenuOpen]);
+
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const onFsKeyDown = (e) => {
+      let code = e.keyCode || e.which;
+      if (!code || code === 0) {
+        if (e.key === 'ArrowLeft') code = 37;
+        else if (e.key === 'ArrowUp') code = 38;
+        else if (e.key === 'ArrowRight') code = 39;
+        else if (e.key === 'ArrowDown') code = 40;
+        else if (e.key === 'Enter') code = 13;
+      }
+      const isBack = code === 4 || code === 461 || code === 10009 || code === 27 || code === 8 || e.key === 'Escape' || e.key === 'GoBack' || e.key === 'BrowserBack';
+      if (isBack) {
+        if (audioMenuOpen) { e.preventDefault(); e.stopPropagation(); setAudioMenuOpen(false); return; }
+        if (settingsMenuOpen) { e.preventDefault(); e.stopPropagation(); setSettingsMenuOpen(false); return; }
+        if (episodesDrawerOpen) { e.preventDefault(); e.stopPropagation(); setEpisodesDrawerOpen(false); return; }
+        if (liveDrawerOpen) { e.preventDefault(); e.stopPropagation(); setLiveDrawerOpen(false); return; }
+        return;
+      }
 
       if (!isLiveMode) {
         if (code === 412 || e.key === 'MediaRewind') {
           e.preventDefault();
+          e.stopPropagation();
+          touchHud();
           seekBy(-10);
           return;
         }
         if (code === 417 || e.key === 'MediaFastForward') {
           e.preventDefault();
+          e.stopPropagation();
+          touchHud();
           seekBy(10);
           return;
         }
-        const activeTag = document.activeElement?.tagName;
-        if ((code === 37 || code === 39) && (!activeTag || activeTag === 'BODY' || activeTag === 'VIDEO')) {
-          e.preventDefault();
-          seekBy(code === 37 ? -10 : 10);
-          return;
-        }
-      } else {
-        if (!liveDrawerOpen && (code === 37 || (code === 13 && (!document.activeElement || document.activeElement === document.body || document.activeElement.tagName === 'VIDEO')))) {
-          e.preventDefault();
-          setLiveDrawerOpen(true);
-          return;
-        }
-        if (!liveDrawerOpen && (code === 38 || code === 40) && onZapChannel) {
-          if (!document.activeElement || document.activeElement === document.body || document.activeElement.tagName === 'VIDEO') {
-            e.preventDefault();
-            onZapChannel(code === 38 ? -1 : 1);
-          }
-        }
       }
+
+      const anyUiOpen = Boolean(hudVisible || liveDrawerOpen || episodesDrawerOpen || audioMenuOpen || settingsMenuOpen);
+      if (!anyUiOpen && ((code >= 37 && code <= 40) || code === 13)) {
+        e.preventDefault();
+        e.stopPropagation();
+        touchHud();
+        return;
+      }
+
+      touchHud();
     };
     window.addEventListener('keydown', onFsKeyDown, true);
     return () => window.removeEventListener('keydown', onFsKeyDown, true);
-  }, [isFullscreen, isLiveMode, liveDrawerOpen, episodesDrawerOpen, audioMenuOpen, settingsMenuOpen, displayTime, effectiveDuration, seekOffsetSec]);
+  }, [isFullscreen, isLiveMode, hudVisible, liveDrawerOpen, episodesDrawerOpen, audioMenuOpen, settingsMenuOpen, displayTime, effectiveDuration, seekOffsetSec]);
 
   const sliderMax = effectiveDuration > 0 ? Math.max(1, Math.floor(effectiveDuration)) : Math.max(60, Math.floor(displayTime + 30));
   const sliderPct = Math.min(100, Math.max(0, (displayTime / sliderMax) * 100));
@@ -3249,6 +3470,7 @@ function VideoPlayer({
                   <div data-zone="fs-live-cats" className="w-[44%] h-full flex flex-col border-r border-white/15 bg-black/40">
                     <div className="p-2.5 border-b border-white/15 flex items-center justify-between gap-2 shrink-0">
                       <button
+                        data-role="close-btn"
                         onClick={() => setLiveDrawerOpen(false)}
                         className="flex items-center gap-2 text-xs sm:text-sm font-black text-white hover:text-cyan-300"
                       >
@@ -3265,9 +3487,16 @@ function VideoPlayer({
                         <button
                           key={special.id}
                           data-active={liveDrawerCat === special.id ? 'true' : 'false'}
-                          onClick={() => setLiveDrawerCat(special.id)}
+                          onClick={() => {
+                            if (liveDrawerCat === special.id) {
+                              const ch = document.querySelector('[data-zone="fs-live-channels"] button:not([data-role="close-btn"]):not(:disabled)');
+                              if (ch) focusElementSmooth(ch);
+                            } else {
+                              setLiveDrawerCat(special.id);
+                            }
+                          }}
                           className={`w-full px-3 py-2 text-left text-xs font-bold flex items-center justify-between gap-2 transition ${
-                            liveDrawerCat === special.id ? 'bg-amber-500 text-slate-950 font-black' : 'text-slate-200 hover:bg-white/10'
+                            liveDrawerCat === special.id ? 'bg-amber-500 text-slate-950 font-black' : 'text-slate-200 hover:bg-white/10 focus:bg-sky-500/40 focus:text-white'
                           }`}
                         >
                           <span className="truncate">{special.label}</span>
@@ -3281,9 +3510,16 @@ function VideoPlayer({
                           <button
                             key={cid}
                             data-active={activeCat ? 'true' : 'false'}
-                            onClick={() => setLiveDrawerCat(cid)}
+                            onClick={() => {
+                              if (activeCat) {
+                                const ch = document.querySelector('[data-zone="fs-live-channels"] button:not([data-role="close-btn"]):not(:disabled)');
+                                if (ch) focusElementSmooth(ch);
+                              } else {
+                                setLiveDrawerCat(cid);
+                              }
+                            }}
                             className={`w-full px-3 py-2 text-left text-xs font-semibold flex items-center justify-between gap-2 transition ${
-                              activeCat ? 'bg-amber-500 text-slate-950 font-black' : 'text-slate-200 hover:bg-white/10'
+                              activeCat ? 'bg-amber-500 text-slate-950 font-black' : 'text-slate-200 hover:bg-white/10 focus:bg-sky-500/40 focus:text-white'
                             }`}
                           >
                             <span className="truncate">{cat.category_name}</span>
@@ -3299,6 +3535,7 @@ function VideoPlayer({
                     <div className="px-3 py-2.5 border-b border-white/15 flex items-center justify-between text-[11px] font-bold text-cyan-300 shrink-0">
                       <span>{liveDrawerChannels.length} canales</span>
                       <button
+                        data-role="close-btn"
                         onClick={() => setLiveDrawerOpen(false)}
                         className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white"
                       >
@@ -3322,7 +3559,7 @@ function VideoPlayer({
                             className={`w-full px-2.5 py-2 text-left flex items-center gap-2.5 transition ${
                               isCurrent
                                 ? 'bg-sky-400 text-slate-950 font-black'
-                                : 'text-white hover:bg-white/10'
+                                : 'text-white hover:bg-white/10 focus:bg-sky-500/40 focus:text-white'
                             }`}
                           >
                             <div className="w-8 h-8 rounded bg-slate-950/90 p-0.5 flex items-center justify-center shrink-0">
@@ -3348,7 +3585,7 @@ function VideoPlayer({
 
               {/* BARRA INFERIOR LIVE PANTALLA COMPLETA */}
               {hudVisible && !liveDrawerOpen && (
-                <div className="absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/95 via-black/75 to-transparent pt-10 pb-4 px-5 flex flex-wrap items-center justify-between gap-3">
+                <div data-fs-subzone="fs-live-bar" className="absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/95 via-black/75 to-transparent pt-10 pb-4 px-5 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
                     <button
                       onClick={onExitFullscreen}
@@ -3421,7 +3658,7 @@ function VideoPlayer({
             <>
               {/* TOP BAR HUD */}
               {hudVisible && (
-                <div className="absolute inset-x-0 top-0 z-30 bg-gradient-to-b from-black/90 via-black/55 to-transparent px-5 py-4 flex items-center justify-between gap-3">
+                <div data-fs-subzone="fs-vod-top" className="absolute inset-x-0 top-0 z-30 bg-gradient-to-b from-black/90 via-black/55 to-transparent px-5 py-4 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
                     <button
                       onClick={onExitFullscreen}
@@ -3481,7 +3718,7 @@ function VideoPlayer({
 
               {/* POPOVER DE IDIOMA / AUDIO EN PANTALLA COMPLETA */}
               {audioMenuOpen && (
-                <div className="absolute top-16 right-5 z-40 w-72 rounded-2xl bg-[#07152B]/95 border border-cyan-400/40 p-3 shadow-2xl space-y-2">
+                <div data-fs-subzone="fs-popover" className="absolute top-16 right-5 z-40 w-72 rounded-2xl bg-[#07152B]/95 border border-cyan-400/40 p-3 shadow-2xl space-y-2">
                   <div className="flex items-center justify-between text-xs font-black text-cyan-300">
                     <span>🔊 Seleccionar Idioma / Audio</span>
                     <button onClick={() => setAudioMenuOpen(false)} className="text-slate-300 hover:text-white">✕</button>
@@ -3496,11 +3733,12 @@ function VideoPlayer({
                     ).map((tr) => (
                       <button
                         key={tr.index}
+                        data-active={selectedAudioTrack === tr.index ? 'true' : 'false'}
                         onClick={() => handleSelectAudioTrack(tr.index)}
                         className={`w-full px-3 py-2 rounded-xl text-left text-xs font-bold transition ${
                           selectedAudioTrack === tr.index
                             ? 'bg-sky-400 text-slate-950 font-black'
-                            : 'bg-slate-900 text-slate-200 hover:bg-white/10'
+                            : 'bg-slate-900 text-slate-200 hover:bg-white/10 focus:bg-sky-500/40 focus:text-white'
                         }`}
                       >
                         {tr.label}
@@ -3512,7 +3750,7 @@ function VideoPlayer({
 
               {/* POPOVER CONFIGURACIÓN (VELOCIDAD / ASPECTO / FAVORITO) */}
               {settingsMenuOpen && (
-                <div className="absolute top-16 right-5 z-40 w-72 rounded-2xl bg-[#07152B]/95 border border-cyan-400/40 p-3 shadow-2xl space-y-3">
+                <div data-fs-subzone="fs-popover" className="absolute top-16 right-5 z-40 w-72 rounded-2xl bg-[#07152B]/95 border border-cyan-400/40 p-3 shadow-2xl space-y-3">
                   <div className="flex items-center justify-between text-xs font-black text-cyan-300">
                     <span>⚙ Opciones del Reproductor</span>
                     <button onClick={() => setSettingsMenuOpen(false)} className="text-slate-300 hover:text-white">✕</button>
@@ -3523,9 +3761,10 @@ function VideoPlayer({
                       {PLAYBACK_RATES.map((r) => (
                         <button
                           key={r}
+                          data-active={playbackRate === r ? 'true' : 'false'}
                           onClick={() => { touchHud(); setPlaybackRate(r); showToast(`⚡ ${r}x`); }}
                           className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
-                            playbackRate === r ? 'bg-sky-400 text-slate-950 font-black' : 'bg-slate-900 text-slate-200 hover:bg-white/10'
+                            playbackRate === r ? 'bg-sky-400 text-slate-950 font-black' : 'bg-slate-900 text-slate-200 hover:bg-white/10 focus:bg-sky-500/40 focus:text-white'
                           }`}
                         >
                           {r}x
@@ -3539,9 +3778,10 @@ function VideoPlayer({
                       {ASPECT_MODES.map((m, idx) => (
                         <button
                           key={m.id}
+                          data-active={aspectIdx === idx ? 'true' : 'false'}
                           onClick={() => { touchHud(); setAspectIdx(idx); showToast(`📐 ${m.label}`); }}
                           className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
-                            aspectIdx === idx ? 'bg-sky-400 text-slate-950 font-black' : 'bg-slate-900 text-slate-200 hover:bg-white/10'
+                            aspectIdx === idx ? 'bg-sky-400 text-slate-950 font-black' : 'bg-slate-900 text-slate-200 hover:bg-white/10 focus:bg-sky-500/40 focus:text-white'
                           }`}
                         >
                           {m.label}
@@ -3554,8 +3794,8 @@ function VideoPlayer({
 
               {/* PANEL DE EPISODIOS DENTRO DE PANTALLA COMPLETA (SERIES - IMAGEN 4) */}
               {episodesDrawerOpen && seriesEpisodes.length > 0 && (
-                <div className="absolute inset-y-0 left-0 z-40 w-[78%] sm:w-[460px] bg-black/90 backdrop-blur-md border-r border-white/15 p-4 flex flex-col gap-3 shadow-2xl">
-                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/15 shrink-0">
+                <div data-fs-subzone="fs-ep-drawer" className="absolute inset-y-0 left-0 z-40 w-[78%] sm:w-[460px] bg-black/90 backdrop-blur-md border-r border-white/15 p-4 flex flex-col gap-3 shadow-2xl">
+                  <div data-fs-subzone="fs-ep-header" className="flex items-center justify-between gap-2 pb-2 border-b border-white/15 shrink-0">
                     <div className="min-w-0">
                       <div className="text-sm font-black text-white truncate">{seriesInfo?.title || 'Episodios'}</div>
                       <div className="text-[11px] text-cyan-300 font-semibold">
@@ -3571,15 +3811,23 @@ function VideoPlayer({
                   </div>
 
                   {seriesSeasons.length > 0 && (
-                    <div className="flex items-center gap-1.5 overflow-x-auto pb-1 shrink-0">
+                    <div data-fs-subzone="fs-ep-seasons" className="flex items-center gap-1.5 overflow-x-auto pb-1 shrink-0">
                       {seriesSeasons.map((sNum) => (
                         <button
                           key={sNum}
-                          onClick={() => onSelectSeason && onSelectSeason(String(sNum))}
+                          data-active={String(selectedSeason) === String(sNum) ? 'true' : 'false'}
+                          onClick={() => {
+                            if (String(selectedSeason) === String(sNum)) {
+                              const epBtn = document.querySelector('[data-fs-subzone="fs-ep-list"] button:not(:disabled)');
+                              if (epBtn) focusElementSmooth(epBtn);
+                            } else if (onSelectSeason) {
+                              onSelectSeason(String(sNum));
+                            }
+                          }}
                           className={`px-3 py-1 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 ${
                             String(selectedSeason) === String(sNum)
                               ? 'bg-sky-400 text-slate-950 font-black'
-                              : 'bg-slate-900 text-slate-200 hover:bg-white/15'
+                              : 'bg-slate-900 text-slate-200 hover:bg-white/15 focus:bg-sky-500/40 focus:text-white'
                           }`}
                         >
                           Temporada {sNum} ({seasonCounts[sNum] || 0})
@@ -3588,12 +3836,13 @@ function VideoPlayer({
                     </div>
                   )}
 
-                  <div className="flex-1 min-h-0 overflow-y-auto space-y-1.5 pr-1">
+                  <div data-fs-subzone="fs-ep-list" className="flex-1 min-h-0 overflow-y-auto space-y-1.5 pr-1">
                     {fsSeasonEpisodes.map((ep) => {
                       const isEpCur = item?.id === ep.id;
                       return (
                         <button
                           key={ep.id}
+                          data-active={isEpCur ? 'true' : 'false'}
                           onClick={() => {
                             if (onSelectEpisode) onSelectEpisode(ep);
                             setEpisodesDrawerOpen(false);
@@ -3601,7 +3850,7 @@ function VideoPlayer({
                           className={`w-full px-3 py-2 rounded-xl text-left text-xs font-bold flex items-center justify-between gap-2 transition ${
                             isEpCur
                               ? 'bg-sky-400 text-slate-950 font-black'
-                              : 'bg-slate-900/85 text-slate-100 hover:bg-white/15'
+                              : 'bg-slate-900/85 text-slate-100 hover:bg-white/15 focus:bg-sky-500/40 focus:text-white'
                           }`}
                         >
                           <span className="truncate">▶ {ep.shortTitle || ep.title}</span>
@@ -3615,7 +3864,7 @@ function VideoPlayer({
 
               {/* AVISO AL TERMINAR CAPÍTULO */}
               {endedNextPrompt && hasNextEpisode && onNextEpisode && (
-                <div className="absolute bottom-36 right-6 z-40 rounded-2xl bg-[#07152B]/95 border border-cyan-400/50 p-3 shadow-2xl flex items-center gap-3">
+                <div data-fs-subzone="fs-ended-prompt" className="absolute bottom-36 right-6 z-40 rounded-2xl bg-[#07152B]/95 border border-cyan-400/50 p-3 shadow-2xl flex items-center gap-3">
                   <span className="text-xs font-bold text-white">Capítulo finalizado</span>
                   <button
                     onClick={() => { setEndedNextPrompt(false); onNextEpisode(); }}
@@ -3630,7 +3879,7 @@ function VideoPlayer({
               {hudVisible && (
                 <div className="absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/95 via-black/80 to-transparent pt-10 pb-4 px-5 space-y-3">
                   {/* FILA 1: PLAY/PAUSE, -10s, +10s, TIEMPOS Y BARRA DE PROGRESO */}
-                  <div className="flex items-center gap-2.5 sm:gap-3">
+                  <div data-fs-subzone="fs-vod-row1" className="flex items-center gap-2.5 sm:gap-3">
                     <button
                       onClick={togglePlayPause}
                       data-action="toggle-play"
@@ -3666,6 +3915,7 @@ function VideoPlayer({
                       </div>
                       <input
                         type="range"
+                        tabIndex={-1}
                         min={0}
                         max={sliderMax}
                         value={Math.min(Math.floor(displayTime), sliderMax)}
@@ -3681,7 +3931,7 @@ function VideoPlayer({
                   </div>
 
                   {/* FILA 2: EPISODIOS, RELACIÓN DE ASPECTO, VELOCIDAD, AUDIO, SIGUIENTE EPISODIO */}
-                  <div className="flex flex-wrap items-center gap-3 text-xs font-bold text-slate-100">
+                  <div data-fs-subzone="fs-vod-row2" className="flex flex-wrap items-center gap-3 text-xs font-bold text-slate-100">
                     {seriesEpisodes.length > 0 && (
                       <button
                         data-action="toggle-episodes"

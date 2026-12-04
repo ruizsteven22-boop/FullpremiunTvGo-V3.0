@@ -28,6 +28,33 @@ function getZoneFocusables(zoneName) {
   });
 }
 
+function getSubzoneFocusables(subzoneName) {
+  const zone = document.querySelector(`[data-subzone="${subzoneName}"]`);
+  if (!zone) return [];
+  const selector = 'button:not(:disabled):not([tabindex="-1"]), a[href]:not([tabindex="-1"]), input:not(:disabled):not([tabindex="-1"]), [tabindex="0"]';
+  return Array.from(zone.querySelectorAll(selector)).filter((el) => {
+    if (el.offsetParent === null) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  });
+}
+
+function focusPlayerDefault() {
+  const eps = getSubzoneFocusables('series-episodes');
+  if (eps.length > 0) {
+    return focusElementSmooth(eps.find((el) => el.getAttribute('data-active') === 'true') || eps[0]);
+  }
+  const seasons = getSubzoneFocusables('series-seasons');
+  if (seasons.length > 0) {
+    return focusElementSmooth(seasons.find((el) => el.getAttribute('data-active') === 'true') || seasons[0]);
+  }
+  const actions = getSubzoneFocusables('player-actions');
+  if (actions.length > 0) return focusElementSmooth(actions[0]);
+  const allPlayer = getZoneFocusables('player');
+  if (allPlayer.length > 0) return focusElementSmooth(allPlayer[0]);
+  return false;
+}
+
 function focusElementSmooth(el) {
   if (!el) return false;
   try {
@@ -112,8 +139,7 @@ function moveDpadFocus(direction) {
           || targetList[0];
         if (activeTarget) return focusElementSmooth(activeTarget);
       } else if (currentZone === 'channels') {
-        const playerList = getZoneFocusables('player');
-        if (playerList.length > 0) return focusElementSmooth(playerList[0]);
+        return focusPlayerDefault();
       }
       return false;
     }
@@ -130,55 +156,103 @@ function moveDpadFocus(direction) {
   }
 
   if (currentZone === 'player') {
-    const playerList = getZoneFocusables('player');
-    if (active && playerList.includes(active)) {
-      const cur = active.getBoundingClientRect();
-      const cx = cur.left + cur.width / 2;
-      const cy = cur.top + cur.height / 2;
-      let bestInPlayer = null;
-      let bestPlayerScore = Infinity;
-
-      for (const el of playerList) {
-        if (el === active) continue;
-        const r = el.getBoundingClientRect();
-        const ex = r.left + r.width / 2;
-        const ey = r.top + r.height / 2;
-        const dx = ex - cx;
-        const dy = ey - cy;
-
-        let valid = false;
-        let primary = 0;
-        let secondary = 0;
-
-        if (direction === 37 && dx < -4) { valid = true; primary = -dx; secondary = Math.abs(dy); }
-        else if (direction === 39 && dx > 4) { valid = true; primary = dx; secondary = Math.abs(dy); }
-        else if (direction === 38 && dy < -4) { valid = true; primary = -dy; secondary = Math.abs(dx); }
-        else if (direction === 40 && dy > 4) { valid = true; primary = dy; secondary = Math.abs(dx); }
-
-        if (!valid) continue;
-        const score = primary + secondary * 2.2;
-        if (score < bestPlayerScore) {
-          bestPlayerScore = score;
-          bestInPlayer = el;
-        }
-      }
-
-      if (bestInPlayer) {
-        return focusElementSmooth(bestInPlayer);
-      }
-    }
-
-    if (direction === 37) { // Izquierda desde borde -> volver a canales/títulos
+    const returnToChannels = () => {
       const chList = getZoneFocusables('channels');
-      const activeCh = chList.find(el => el.getAttribute('data-active') === 'true') || chList.find(el => el.tagName !== 'INPUT') || chList[0];
+      const activeCh = chList.find(el => el.getAttribute('data-active') === 'true')
+        || chList.find(el => el.tagName !== 'INPUT' && el.getAttribute('data-role') !== 'search-btn')
+        || chList[0];
       if (activeCh) return focusElementSmooth(activeCh);
       return false;
-    }
-    if (direction === 38) { // Arriba desde borde superior -> header
+    };
+    const focusHeader = () => {
       const headerItems = getZoneFocusables('header');
-      if (headerItems.length > 0) return focusElementSmooth(headerItems[0]);
+      const activeHeader = headerItems.find(el => el.getAttribute('data-active') === 'true') || headerItems[0];
+      if (activeHeader) return focusElementSmooth(activeHeader);
+      return false;
+    };
+
+    const currentSubzone = active && active.closest ? active.closest('[data-subzone]')?.getAttribute('data-subzone') : null;
+
+    if (currentSubzone === 'series-episodes') {
+      const eps = getSubzoneFocusables('series-episodes');
+      const idx = eps.indexOf(active);
+      if (direction === 38) {
+        if (idx > 0) return focusElementSmooth(eps[idx - 1]);
+        const seasons = getSubzoneFocusables('series-seasons');
+        if (seasons.length > 0) {
+          return focusElementSmooth(seasons.find(el => el.getAttribute('data-active') === 'true') || seasons[0]);
+        }
+        const actions = getSubzoneFocusables('player-actions');
+        if (actions.length > 0) return focusElementSmooth(actions[0]);
+        return focusHeader();
+      }
+      if (direction === 40) {
+        if (idx >= 0 && idx < eps.length - 1) return focusElementSmooth(eps[idx + 1]);
+        return false;
+      }
+      if (direction === 37) return returnToChannels();
+      if (direction === 39) {
+        const actions = getSubzoneFocusables('player-actions');
+        if (actions.length > 0) return focusElementSmooth(actions[0]);
+      }
       return false;
     }
+
+    if (currentSubzone === 'series-seasons') {
+      const seasons = getSubzoneFocusables('series-seasons');
+      const idx = seasons.indexOf(active);
+      if (direction === 37) {
+        if (idx > 0) return focusElementSmooth(seasons[idx - 1]);
+        return returnToChannels();
+      }
+      if (direction === 39) {
+        if (idx >= 0 && idx < seasons.length - 1) return focusElementSmooth(seasons[idx + 1]);
+        return false;
+      }
+      if (direction === 40) {
+        const eps = getSubzoneFocusables('series-episodes');
+        if (eps.length > 0) {
+          return focusElementSmooth(eps.find(el => el.getAttribute('data-active') === 'true') || eps[0]);
+        }
+        return false;
+      }
+      if (direction === 38) {
+        const actions = getSubzoneFocusables('player-actions');
+        if (actions.length > 0) return focusElementSmooth(actions[0]);
+        return focusHeader();
+      }
+      return false;
+    }
+
+    if (currentSubzone === 'player-actions') {
+      const actions = getSubzoneFocusables('player-actions');
+      const idx = actions.indexOf(active);
+      if (direction === 37) {
+        if (idx > 0) return focusElementSmooth(actions[idx - 1]);
+        return returnToChannels();
+      }
+      if (direction === 39) {
+        if (idx >= 0 && idx < actions.length - 1) return focusElementSmooth(actions[idx + 1]);
+        return false;
+      }
+      if (direction === 40) {
+        const seasons = getSubzoneFocusables('series-seasons');
+        if (seasons.length > 0) {
+          return focusElementSmooth(seasons.find(el => el.getAttribute('data-active') === 'true') || seasons[0]);
+        }
+        const eps = getSubzoneFocusables('series-episodes');
+        if (eps.length > 0) {
+          return focusElementSmooth(eps.find(el => el.getAttribute('data-active') === 'true') || eps[0]);
+        }
+        return false;
+      }
+      if (direction === 38) return focusHeader();
+      return false;
+    }
+
+    if (direction === 37) return returnToChannels();
+    if (direction === 38) return focusHeader();
+    if (direction === 40) return focusPlayerDefault();
     return false;
   }
 
@@ -532,7 +606,7 @@ function App() {
     else enterFullscreen();
   };
 
-  const APP_VERSION = '6.5';
+  const APP_VERSION = '6.6';
   const connectingRef = useRef(false);
 
   const fetchJsonViaProxy = async (actionUrl, retries = 2) => {
@@ -2057,6 +2131,7 @@ function App() {
               <VideoPlayer
                 item={activeItem}
                 isLiveMode={true}
+                isSmartTv={isSmartTv}
                 deviceId={deviceId}
                 isFullscreen={isPlayerFullscreen}
                 onEnterFullscreen={enterFullscreen}
@@ -2087,7 +2162,7 @@ function App() {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 pt-1">
+                  <div data-subzone="player-actions" className="flex items-center gap-2 pt-1">
                     <button
                       onClick={triggerVideoFullscreen}
                       className="flex-1 py-2 px-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 text-slate-950 font-black text-xs shadow-lg transition flex items-center justify-center gap-1.5"
@@ -2237,6 +2312,8 @@ function App() {
                         setFocusedIndex(idx);
                         if (activeTab === 'MOVIES' && isSelected) {
                           triggerVideoFullscreen();
+                        } else if (activeTab === 'SERIES' && isSelected) {
+                          focusPlayerDefault();
                         } else {
                           handleSelectItem(item);
                         }
@@ -2302,6 +2379,7 @@ function App() {
                   <VideoPlayer
                     item={activeItem}
                     isLiveMode={false}
+                    isSmartTv={isSmartTv}
                     deviceId={deviceId}
                     isFullscreen={isPlayerFullscreen}
                     onEnterFullscreen={enterFullscreen}
@@ -2319,7 +2397,7 @@ function App() {
                         <h3 className="text-sm font-black text-white truncate mt-1">{activeItem.title}</h3>
                       </div>
 
-                      <div className="flex items-center gap-2 pt-1">
+                      <div data-subzone="player-actions" className="flex items-center gap-2 pt-1">
                         <button
                           onClick={triggerVideoFullscreen}
                           className="flex-1 py-2 px-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 text-slate-950 font-black text-xs shadow-lg transition flex items-center justify-center gap-1.5"
@@ -2347,6 +2425,7 @@ function App() {
                     <VideoPlayer
                       item={activeItem}
                       isLiveMode={false}
+                      isSmartTv={isSmartTv}
                       deviceId={deviceId}
                       compact={true}
                       isFullscreen={isPlayerFullscreen}
@@ -2367,41 +2446,40 @@ function App() {
                       hasNextEpisode={hasNextEpisode}
                       onNextEpisode={handleNextEpisode}
                     />
-                    {activeItem && activeItem.type === 'EPISODE' && (
-                      <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-xl bg-[#07152B]/90 border border-cyan-500/25">
-                        <span className="text-[11px] font-bold text-white truncate">▶ {activeItem.shortTitle || activeItem.title}</span>
-                        <button
-                          onClick={triggerVideoFullscreen}
-                          className="px-2.5 py-0.5 rounded-lg bg-gradient-to-r from-cyan-500 to-blue-600 text-slate-950 font-black text-[11px] shrink-0"
-                        >
-                          ⛶ Agrandar Pantalla
-                        </button>
-                      </div>
-                    )}
                   </div>
 
                   {selectedSerieInfo ? (
-                    <div className="flex-1 min-h-[210px] flex flex-col bg-[#07152B]/90 border border-cyan-500/25 rounded-2xl p-2 gap-1.5">
+                    <div className="flex-1 min-h-0 overflow-hidden flex flex-col bg-[#07152B]/90 border border-cyan-500/25 rounded-2xl p-2 gap-1.5">
                       <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-800/80 shrink-0">
                         <div className="min-w-0">
                           <h3 className="text-xs sm:text-sm font-black text-white truncate">{selectedSerieInfo.title}</h3>
-                          <p className="text-[10px] text-cyan-300 font-semibold truncate">
+                          <p className="text-[0.68rem] text-cyan-300 font-semibold truncate">
                             {seriesLoading
                               ? 'Cargando temporadas y capítulos...'
                               : `${seriesSeasons.length} Temporada(s) · ${seriesEpisodes.length} Capítulos · Viendo T${selectedSeason} (${currentSeasonEpisodes.length})`}
                           </p>
                         </div>
-                        <button
-                          onClick={(e) => toggleFavorite(selectedSerieInfo.id, e)}
-                          className="px-2.5 py-1 rounded-lg bg-slate-900 border border-cyan-500/30 text-[11px] font-bold text-white shrink-0"
-                        >
-                          {favorites.includes(selectedSerieInfo.id) ? '⭐ Guardada' : '☆ Favorito'}
-                        </button>
+                        <div data-subzone="player-actions" className="flex items-center gap-1.5 shrink-0">
+                          {activeItem && activeItem.type === 'EPISODE' && (
+                            <button
+                              onClick={triggerVideoFullscreen}
+                              className="px-2.5 py-1 rounded-lg bg-gradient-to-r from-cyan-500 to-blue-600 text-slate-950 font-black text-[0.7rem] shrink-0"
+                            >
+                              ⛶ Agrandar
+                            </button>
+                          )}
+                          <button
+                            onClick={(e) => toggleFavorite(selectedSerieInfo.id, e)}
+                            className="px-2.5 py-1 rounded-lg bg-slate-900 border border-cyan-500/30 text-[0.7rem] font-bold text-white shrink-0"
+                          >
+                            {favorites.includes(selectedSerieInfo.id) ? '⭐ Guardada' : '☆ Favorito'}
+                          </button>
+                        </div>
                       </div>
 
                       {/* BARRA DE TEMPORADAS */}
                       {seriesSeasons.length > 0 && (
-                        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 shrink-0">
+                        <div data-subzone="series-seasons" className="flex items-center gap-1.5 overflow-x-auto pb-1 shrink-0">
                           {seriesSeasons.map(sNum => (
                             <button
                               key={sNum}
@@ -2410,7 +2488,7 @@ function App() {
                               className={`px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition ${
                                 String(selectedSeason) === String(sNum)
                                   ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black shadow'
-                                  : 'bg-slate-900/90 text-slate-300 hover:bg-cyan-500/20'
+                                  : 'bg-slate-900/90 text-slate-200 hover:bg-cyan-500/20 focus:bg-sky-500/35 focus:text-white'
                               }`}
                             >
                               Temporada {sNum} ({seasonCounts[sNum] || 0})
@@ -2422,8 +2500,9 @@ function App() {
                       {/* LISTA DE CAPÍTULOS DE LA TEMPORADA */}
                       <div
                         ref={episodesListRef}
+                        data-subzone="series-episodes"
                         data-role="episodes-list"
-                        className="flex-1 min-h-[135px] overflow-y-auto space-y-1 pr-1"
+                        className="flex-1 min-h-0 overflow-y-auto space-y-1 pr-1"
                       >
                         {seriesLoading ? (
                           <div className="py-6 text-center text-xs text-cyan-300 font-bold">
@@ -2451,11 +2530,11 @@ function App() {
                                 className={`w-full px-3 py-1.5 rounded-xl text-left text-xs font-bold transition flex items-center justify-between gap-2 ${
                                   isEpPlaying
                                     ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black shadow'
-                                    : 'bg-slate-900/70 hover:bg-cyan-500/15 text-slate-200'
+                                    : 'bg-slate-900/70 hover:bg-cyan-500/15 focus:bg-sky-500/35 focus:text-white text-slate-100'
                                 }`}
                               >
                                 <span className="truncate">▶ {ep.shortTitle || ep.title}</span>
-                                <span className="text-[10px] shrink-0 opacity-85">
+                                <span className="text-[0.68rem] shrink-0 opacity-85">
                                   {isEpPlaying ? 'OK ×2 Agrandar' : `T${ep.seasonNum}`}
                                 </span>
                               </button>
@@ -2493,6 +2572,7 @@ const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5, 2];
 function VideoPlayer({
   item,
   isLiveMode,
+  isSmartTv = false,
   deviceId,
   compact = false,
   isFullscreen = false,
@@ -2846,12 +2926,14 @@ function VideoPlayer({
     if (!video) return;
 
     const handlePlaying = () => {
+      try { video.style.visibility = 'visible'; } catch (_) {}
       setStatus('PLAYING');
       setIsPaused(false);
       setEndedNextPrompt(false);
     };
     const handlePause = () => setIsPaused(true);
     const handleLoadedData = () => {
+      try { video.style.visibility = 'visible'; } catch (_) {}
       if (video.readyState >= 2) setStatus('PLAYING');
       if (Number.isFinite(video.duration) && video.duration > 0) {
         setLocalDuration(video.duration);
@@ -2887,6 +2969,7 @@ function VideoPlayer({
     video.addEventListener('pause', handlePause);
     video.addEventListener('loadeddata', handleLoadedData);
     video.addEventListener('canplay', handleLoadedData);
+    video.addEventListener('canplaythrough', handleLoadedData);
     video.addEventListener('durationchange', handleLoadedData);
     video.addEventListener('timeupdate', handleTimeUpdate);
     video.addEventListener('ended', handleEnded);
@@ -2901,6 +2984,7 @@ function VideoPlayer({
       video.removeEventListener('pause', handlePause);
       video.removeEventListener('loadeddata', handleLoadedData);
       video.removeEventListener('canplay', handleLoadedData);
+      video.removeEventListener('canplaythrough', handleLoadedData);
       video.removeEventListener('durationchange', handleLoadedData);
       video.removeEventListener('timeupdate', handleTimeUpdate);
       video.removeEventListener('ended', handleEnded);
@@ -3058,23 +3142,22 @@ function VideoPlayer({
         className={
           isFullscreen
             ? 'fixed inset-0 z-[100] w-screen h-screen bg-black flex flex-col justify-center overflow-hidden select-none'
-            : 'bg-black rounded-2xl overflow-hidden shadow-2xl relative border border-cyan-500/25 w-full flex flex-col justify-center'
+            : 'bg-transparent relative border border-cyan-500/35 w-full flex flex-col justify-center'
         }
       >
         <div
           className={
             isFullscreen
               ? 'relative w-full h-full bg-black flex items-center justify-center'
-              : (compact ? 'relative w-full h-[27vh] min-h-[135px] max-h-[215px] bg-black flex items-center justify-center' : 'relative aspect-video bg-black flex items-center justify-center')
+              : (compact ? 'relative w-full h-[28vh] min-h-[160px] max-h-[290px] bg-transparent' : 'relative w-full pb-[56.25%] bg-transparent')
           }
         >
           <video
             ref={videoRef}
-            poster={BLACK_POSTER}
-            controls={!isLiveMode && !isFullscreen}
+            controls={!isSmartTv && !isLiveMode && !isFullscreen}
             playsInline
             autoPlay
-            className={`w-full h-full ${aspectObj.cls} cursor-pointer bg-black`}
+            className={`${isFullscreen ? 'w-full h-full bg-black' : 'absolute top-0 left-0 w-full h-full'} ${aspectObj.cls} cursor-pointer`}
             onClick={() => {
               if (needsUnmute) {
                 handleUnmute();

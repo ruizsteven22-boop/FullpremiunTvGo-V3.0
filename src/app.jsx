@@ -30,8 +30,27 @@ function getZoneFocusables(zoneName) {
 
 function focusElementSmooth(el) {
   if (!el) return false;
-  el.focus();
   try {
+    el.focus({ preventScroll: true });
+  } catch (_) {
+    el.focus();
+  }
+  try {
+    let scroller = el.parentElement;
+    while (scroller && scroller !== document.body && scroller !== document.documentElement) {
+      const style = window.getComputedStyle(scroller);
+      if ((style.overflowY === 'auto' || style.overflowY === 'scroll') && scroller.scrollHeight > scroller.clientHeight + 4) {
+        const er = el.getBoundingClientRect();
+        const sr = scroller.getBoundingClientRect();
+        if (er.top < sr.top + 10) {
+          scroller.scrollTop -= (sr.top + 10 - er.top);
+        } else if (er.bottom > sr.bottom - 10) {
+          scroller.scrollTop += (er.bottom - (sr.bottom - 10));
+        }
+        return true;
+      }
+      scroller = scroller.parentElement;
+    }
     el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   } catch (_) {}
   return true;
@@ -159,6 +178,46 @@ function moveDpadFocus(direction) {
       const headerItems = getZoneFocusables('header');
       if (headerItems.length > 0) return focusElementSmooth(headerItems[0]);
       return false;
+    }
+    return false;
+  }
+
+  if (currentZone === 'home-cards') {
+    const cards = getZoneFocusables('home-cards');
+    const idx = cards.indexOf(active);
+    if (direction === 37 && idx > 0) return focusElementSmooth(cards[idx - 1]);
+    if (direction === 39 && idx >= 0 && idx < cards.length - 1) return focusElementSmooth(cards[idx + 1]);
+    if (direction === 40) {
+      const actions = getZoneFocusables('home-actions');
+      if (actions.length > 0) return focusElementSmooth(idx >= 2 && actions[1] ? actions[1] : actions[0]);
+    }
+    if (direction === 38) {
+      const topList = getZoneFocusables('home-top');
+      if (topList.length > 0) return focusElementSmooth(topList[0]);
+    }
+    return false;
+  }
+
+  if (currentZone === 'home-actions') {
+    const actions = getZoneFocusables('home-actions');
+    const idx = actions.indexOf(active);
+    if (direction === 37 && idx > 0) return focusElementSmooth(actions[idx - 1]);
+    if (direction === 39 && idx >= 0 && idx < actions.length - 1) return focusElementSmooth(actions[idx + 1]);
+    if (direction === 38) {
+      const cards = getZoneFocusables('home-cards');
+      if (cards.length > 0) return focusElementSmooth(idx === 1 && cards[2] ? cards[2] : cards[0]);
+    }
+    return false;
+  }
+
+  if (currentZone === 'home-top') {
+    const topList = getZoneFocusables('home-top');
+    const idx = topList.indexOf(active);
+    if (direction === 37 && idx > 0) return focusElementSmooth(topList[idx - 1]);
+    if (direction === 39 && idx >= 0 && idx < topList.length - 1) return focusElementSmooth(topList[idx + 1]);
+    if (direction === 40) {
+      const cards = getZoneFocusables('home-cards');
+      if (cards.length > 0) return focusElementSmooth(cards[0]);
     }
     return false;
   }
@@ -473,7 +532,7 @@ function App() {
     else enterFullscreen();
   };
 
-  const APP_VERSION = '6.4';
+  const APP_VERSION = '6.5';
   const connectingRef = useRef(false);
 
   const fetchJsonViaProxy = async (actionUrl, retries = 2) => {
@@ -771,7 +830,14 @@ function App() {
 
   useEffect(() => {
     const handleKeyDown = (e) => {
-      const keyCode = e.keyCode || e.which;
+      let keyCode = e.keyCode || e.which;
+      if (!keyCode || keyCode === 0) {
+        if (e.key === 'ArrowLeft') keyCode = 37;
+        else if (e.key === 'ArrowUp') keyCode = 38;
+        else if (e.key === 'ArrowRight') keyCode = 39;
+        else if (e.key === 'ArrowDown') keyCode = 40;
+        else if (e.key === 'Enter') keyCode = 13;
+      }
       const activeEl = document.activeElement;
       const isInput = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
 
@@ -914,12 +980,14 @@ function App() {
           }
         }
         e.preventDefault();
+        e.stopPropagation();
         moveDpadFocus(keyCode);
         return;
       }
 
       if (keyCode === 13 && isInput && !masterSearchOpen) {
         e.preventDefault();
+        e.stopPropagation();
         const zName = activeEl.closest ? activeEl.closest('[data-zone]')?.getAttribute('data-zone') : null;
         try { activeEl.blur(); } catch (_) {}
         setCatSearchOpen(false);
@@ -940,8 +1008,8 @@ function App() {
       }
     };
 
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    document.addEventListener('keydown', handleKeyDown, true);
+    return () => document.removeEventListener('keydown', handleKeyDown, true);
   }, [adminNotice, dismissedNotice, activeItem, selectedSerieInfo, auth, activeTab, viewMode, isPlayerFullscreen, masterSearchOpen, homePanel]);
 
   useEffect(() => {
@@ -1219,6 +1287,20 @@ function App() {
     setViewMode('HOME');
   };
 
+  const handleCategoryClick = (catId) => {
+    const cid = String(catId);
+    if (selectedCategory === cid) {
+      const chList = getZoneFocusables('channels');
+      const target = chList.find((el) => el.getAttribute('data-active') === 'true')
+        || chList.find((el) => el.tagName !== 'INPUT' && el.getAttribute('data-role') !== 'search-btn')
+        || chList[0];
+      if (target) focusElementSmooth(target);
+      return;
+    }
+    setSelectedCategory(cid);
+    setVisibleLimit(120);
+  };
+
   const handleOpenQuickItem = (entry) => {
     if (!entry) return;
     setMasterSearchOpen(false);
@@ -1445,7 +1527,7 @@ function App() {
       )}
 
       {/* CUERPO PRINCIPAL */}
-      <main className={`flex-1 w-full ${isLiveTvShell ? 'min-h-0 overflow-y-auto md:overflow-hidden p-0' : 'max-w-[1850px] mx-auto p-2.5 sm:p-4'}`}>
+      <main className={`flex-1 w-full ${isLiveTvShell ? 'relative min-h-0 overflow-y-auto md:overflow-hidden p-0' : 'max-w-[1850px] mx-auto p-2.5 sm:p-4'}`}>
         {!deviceAccess.allowed ? (
           <div className="min-h-[calc(100vh-64px)] flex items-center justify-center p-2">
             <div className="w-full max-w-xl bg-[#0A0D1A] border border-rose-500/40 rounded-3xl p-5 shadow-2xl space-y-3.5 text-center">
@@ -1541,7 +1623,7 @@ function App() {
           </div>
         ) : viewMode === 'HOME' ? (
           /* PANTALLA PRINCIPAL / HOME LAUNCHER ESTILO SMART TV (IMAGEN 1) */
-          <div className="h-full min-h-0 flex flex-col justify-between bg-[radial-gradient(ellipse_at_top,_#0D2D6B_0%,_#071940_50%,_#030A1C_100%)] text-white px-5 sm:px-8 py-4 select-none overflow-y-auto md:overflow-hidden">
+          <div className="h-full min-h-0 md:absolute md:top-0 md:right-0 md:bottom-0 md:left-0 flex flex-col justify-between bg-[radial-gradient(ellipse_at_top,_#0D2D6B_0%,_#071940_50%,_#030A1C_100%)] text-white px-5 sm:px-8 py-4 select-none overflow-y-auto md:overflow-hidden">
             {/* BARRA SUPERIOR HOME */}
             <div data-zone="home-top" className="flex items-center justify-between gap-3 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -1807,12 +1889,12 @@ function App() {
             )}
           </div>
         ) : activeTab === 'LIVE' ? (
-          /* REPRODUCTOR DE TV EN VIVO — ESTILO GUÍA SMART TV 3 COLUMNAS FIJAS (RESPONSIVE EN MÓVIL) */
-          <div className="flex flex-col md:grid md:grid-cols-12 md:h-full min-h-0 bg-gradient-to-br from-[#07152B] via-[#091D3A] to-[#0B2A52]">
+          /* REPRODUCTOR DE TV EN VIVO — ESTILO GUÍA SMART TV 3 COLUMNAS FIJAS (ALTURA CONTROLADA PARA SCROLL INTERNO EN CHROMIUM 69) */
+          <div className="flex flex-col md:flex-row md:absolute md:top-0 md:right-0 md:bottom-0 md:left-0 min-h-0 overflow-y-auto md:overflow-hidden bg-gradient-to-br from-[#07152B] via-[#091D3A] to-[#0B2A52]">
             {/* COLUMNA 1: CATEGORÍAS (25%) */}
             <aside
               data-zone="categories"
-              className="md:col-span-3 md:h-full max-h-[32vh] md:max-h-none min-h-0 flex flex-col bg-[#051022] border-b md:border-b-0 md:border-r border-cyan-500/20"
+              className="w-full md:w-1/4 h-[32vh] md:h-full min-h-0 overflow-hidden flex flex-col bg-[#051022] border-b md:border-b-0 md:border-r border-cyan-500/20 shrink-0"
             >
               <div className="p-2 border-b border-cyan-500/20 shrink-0">
                 {isSmartTv && !catSearchOpen ? (
@@ -1820,7 +1902,7 @@ function App() {
                     type="button"
                     data-role="search-btn"
                     onClick={() => setCatSearchOpen(true)}
-                    className="w-full text-left px-2.5 py-1.5 rounded-lg bg-[#0A1D38] border border-cyan-500/25 text-xs text-slate-300 hover:border-cyan-400 truncate"
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg bg-[#0A1D38] border border-cyan-500/25 text-xs text-slate-300 hover:border-cyan-400 focus:bg-sky-500/35 focus:text-white truncate"
                   >
                     {catSearch ? `🔍 "${catSearch}" (OK editar)` : '🔍 Buscar en categorías'}
                   </button>
@@ -1839,11 +1921,11 @@ function App() {
               <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-800/40">
                 <button
                   data-active={selectedCategory === 'FAVORITES' ? 'true' : 'false'}
-                  onClick={() => { setSelectedCategory('FAVORITES'); setVisibleLimit(120); }}
+                  onClick={() => handleCategoryClick('FAVORITES')}
                   className={`w-full text-left px-3 py-2 text-xs font-bold transition flex items-center justify-between gap-2 ${
                     selectedCategory === 'FAVORITES'
                       ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black'
-                      : 'bg-transparent text-slate-100 hover:bg-cyan-500/20 hover:text-white'
+                      : 'bg-transparent text-slate-100 hover:bg-cyan-500/20 hover:text-white focus:bg-sky-500/35 focus:text-white'
                   }`}
                 >
                   <span className="truncate">⭐ FAVORITOS</span>
@@ -1851,11 +1933,11 @@ function App() {
                 </button>
                 <button
                   data-active={selectedCategory === 'ALL' ? 'true' : 'false'}
-                  onClick={() => { setSelectedCategory('ALL'); setVisibleLimit(120); }}
+                  onClick={() => handleCategoryClick('ALL')}
                   className={`w-full text-left px-3 py-2 text-xs font-bold transition flex items-center justify-between gap-2 ${
                     selectedCategory === 'ALL'
                       ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black'
-                      : 'bg-transparent text-slate-100 hover:bg-cyan-500/20 hover:text-white'
+                      : 'bg-transparent text-slate-100 hover:bg-cyan-500/20 hover:text-white focus:bg-sky-500/35 focus:text-white'
                   }`}
                 >
                   <span className="truncate">🌐 TODOS LOS CANALES</span>
@@ -1869,11 +1951,11 @@ function App() {
                     <button
                       key={cat.category_id}
                       data-active={isCatActive ? 'true' : 'false'}
-                      onClick={() => { setSelectedCategory(cid); setVisibleLimit(120); }}
+                      onClick={() => handleCategoryClick(cid)}
                       className={`w-full text-left px-3 py-2 text-xs font-semibold transition flex items-center justify-between gap-2 ${
                         isCatActive
                           ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black'
-                          : 'bg-transparent text-slate-100 hover:bg-cyan-500/20 hover:text-white'
+                          : 'bg-transparent text-slate-100 hover:bg-cyan-500/20 hover:text-white focus:bg-sky-500/35 focus:text-white'
                       }`}
                     >
                       <span className="truncate">{cat.category_name}</span>
@@ -1887,7 +1969,7 @@ function App() {
             {/* COLUMNA 2: CANALES (33%) */}
             <section
               data-zone="channels"
-              className="md:col-span-4 md:h-full max-h-[45vh] md:max-h-none min-h-0 flex flex-col bg-[#081930] border-b md:border-b-0 md:border-r border-cyan-500/20"
+              className="w-full md:w-1/3 h-[45vh] md:h-full min-h-0 overflow-hidden flex flex-col bg-[#081930] border-b md:border-b-0 md:border-r border-cyan-500/20 shrink-0"
             >
               <div className="p-2 border-b border-cyan-500/20 shrink-0">
                 {isSmartTv && !itemSearchOpen ? (
@@ -1895,7 +1977,7 @@ function App() {
                     type="button"
                     data-role="search-btn"
                     onClick={() => setItemSearchOpen(true)}
-                    className="w-full text-left px-2.5 py-1.5 rounded-lg bg-[#0A1D38] border border-cyan-500/25 text-xs text-slate-300 hover:border-cyan-400 truncate"
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg bg-[#0A1D38] border border-cyan-500/25 text-xs text-slate-300 hover:border-cyan-400 focus:bg-sky-500/35 focus:text-white truncate"
                   >
                     {search ? `🔍 "${search}" (OK editar)` : '🔍 Buscar canal...'}
                   </button>
@@ -1932,7 +2014,7 @@ function App() {
                       className={`w-full text-left px-2.5 py-2 cursor-pointer transition flex items-center justify-between gap-2.5 ${
                         isSelected
                           ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black shadow-md'
-                          : 'bg-transparent hover:bg-cyan-500/15 text-slate-100'
+                          : 'bg-transparent hover:bg-cyan-500/15 focus:bg-sky-500/35 focus:text-white text-slate-100'
                       }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -1970,7 +2052,7 @@ function App() {
             {/* COLUMNA 3: REPRODUCTOR PREVIEW + INFO DEL CANAL (42%) */}
             <section
               data-zone="player"
-              className="md:col-span-5 md:h-full min-h-0 flex flex-col p-3 gap-3 bg-gradient-to-b from-[#0A2246]/70 to-[#061326]/90 overflow-y-auto"
+              className="w-full md:flex-1 md:h-full min-h-0 flex flex-col p-3 gap-3 bg-gradient-to-b from-[#0A2246]/70 to-[#061326]/90 overflow-y-auto"
             >
               <VideoPlayer
                 item={activeItem}
@@ -2035,11 +2117,11 @@ function App() {
           </div>
         ) : (
           /* CINE Y SERIES — BLOQUES INDEPENDIENTES POR SECCIÓN (key={activeTab}) */
-          <div key={`tab-${activeTab}`} className="flex flex-col md:grid md:grid-cols-12 md:h-full min-h-0 bg-gradient-to-br from-[#07152B] via-[#091D3A] to-[#0B2A52]">
+          <div key={`tab-${activeTab}`} className="flex flex-col md:flex-row md:absolute md:top-0 md:right-0 md:bottom-0 md:left-0 min-h-0 overflow-y-auto md:overflow-hidden bg-gradient-to-br from-[#07152B] via-[#091D3A] to-[#0B2A52]">
             {/* COLUMNA 1: GÉNEROS CINE / SERIES (25%) */}
             <aside
               data-zone="categories"
-              className="md:col-span-3 md:h-full max-h-[32vh] md:max-h-none min-h-0 flex flex-col bg-[#051022] border-b md:border-b-0 md:border-r border-cyan-500/20"
+              className="w-full md:w-1/4 h-[32vh] md:h-full min-h-0 overflow-hidden flex flex-col bg-[#051022] border-b md:border-b-0 md:border-r border-cyan-500/20 shrink-0"
             >
               <div className="p-2 border-b border-cyan-500/20 shrink-0">
                 {isSmartTv && !catSearchOpen ? (
@@ -2047,7 +2129,7 @@ function App() {
                     type="button"
                     data-role="search-btn"
                     onClick={() => setCatSearchOpen(true)}
-                    className="w-full text-left px-2.5 py-1.5 rounded-lg bg-[#0A1D38] border border-cyan-500/25 text-xs text-slate-300 hover:border-cyan-400 truncate"
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg bg-[#0A1D38] border border-cyan-500/25 text-xs text-slate-300 hover:border-cyan-400 focus:bg-sky-500/35 focus:text-white truncate"
                   >
                     {catSearch ? `🔍 "${catSearch}" (OK editar)` : (activeTab === 'MOVIES' ? '🔍 Buscar género cine...' : '🔍 Buscar género series...')}
                   </button>
@@ -2066,11 +2148,11 @@ function App() {
               <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-800/40">
                 <button
                   data-active={selectedCategory === 'FAVORITES' ? 'true' : 'false'}
-                  onClick={() => { setSelectedCategory('FAVORITES'); setVisibleLimit(120); }}
+                  onClick={() => handleCategoryClick('FAVORITES')}
                   className={`w-full text-left px-3 py-2 text-xs font-bold transition flex items-center justify-between gap-2 ${
                     selectedCategory === 'FAVORITES'
                       ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black'
-                      : 'bg-transparent text-slate-100 hover:bg-cyan-500/20 hover:text-white'
+                      : 'bg-transparent text-slate-100 hover:bg-cyan-500/20 hover:text-white focus:bg-sky-500/35 focus:text-white'
                   }`}
                 >
                   <span className="truncate">⭐ MI LISTA</span>
@@ -2078,11 +2160,11 @@ function App() {
                 </button>
                 <button
                   data-active={selectedCategory === 'ALL' ? 'true' : 'false'}
-                  onClick={() => { setSelectedCategory('ALL'); setVisibleLimit(120); }}
+                  onClick={() => handleCategoryClick('ALL')}
                   className={`w-full text-left px-3 py-2 text-xs font-bold transition flex items-center justify-between gap-2 ${
                     selectedCategory === 'ALL'
                       ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black'
-                      : 'bg-transparent text-slate-100 hover:bg-cyan-500/20 hover:text-white'
+                      : 'bg-transparent text-slate-100 hover:bg-cyan-500/20 hover:text-white focus:bg-sky-500/35 focus:text-white'
                   }`}
                 >
                   <span className="truncate">🌐 TODOS LOS TÍTULOS</span>
@@ -2096,11 +2178,11 @@ function App() {
                     <button
                       key={cat.category_id}
                       data-active={isCatActive ? 'true' : 'false'}
-                      onClick={() => { setSelectedCategory(cid); setVisibleLimit(120); }}
+                      onClick={() => handleCategoryClick(cid)}
                       className={`w-full text-left px-3 py-2 text-xs font-semibold transition flex items-center justify-between gap-2 ${
                         isCatActive
                           ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black'
-                          : 'bg-transparent text-slate-100 hover:bg-cyan-500/20 hover:text-white'
+                          : 'bg-transparent text-slate-100 hover:bg-cyan-500/20 hover:text-white focus:bg-sky-500/35 focus:text-white'
                       }`}
                     >
                       <span className="truncate">{cat.category_name}</span>
@@ -2114,7 +2196,7 @@ function App() {
             {/* COLUMNA 2: CATÁLOGO DE PELÍCULAS O SERIES (33%) */}
             <section
               data-zone="channels"
-              className="md:col-span-4 md:h-full max-h-[45vh] md:max-h-none min-h-0 flex flex-col bg-[#081930] border-b md:border-b-0 md:border-r border-cyan-500/20"
+              className="w-full md:w-1/3 h-[45vh] md:h-full min-h-0 overflow-hidden flex flex-col bg-[#081930] border-b md:border-b-0 md:border-r border-cyan-500/20 shrink-0"
             >
               <div className="p-2 border-b border-cyan-500/20 shrink-0">
                 {isSmartTv && !itemSearchOpen ? (
@@ -2122,7 +2204,7 @@ function App() {
                     type="button"
                     data-role="search-btn"
                     onClick={() => setItemSearchOpen(true)}
-                    className="w-full text-left px-2.5 py-1.5 rounded-lg bg-[#0A1D38] border border-cyan-500/25 text-xs text-slate-300 hover:border-cyan-400 truncate"
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg bg-[#0A1D38] border border-cyan-500/25 text-xs text-slate-300 hover:border-cyan-400 focus:bg-sky-500/35 focus:text-white truncate"
                   >
                     {search ? `🔍 "${search}" (OK editar)` : (activeTab === 'MOVIES' ? '🔍 Buscar película...' : '🔍 Buscar serie...')}
                   </button>
@@ -2162,7 +2244,7 @@ function App() {
                       className={`w-full text-left px-2.5 py-2 cursor-pointer transition flex items-center justify-between gap-2.5 ${
                         isSelected
                           ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black shadow-md'
-                          : 'bg-transparent hover:bg-cyan-500/15 text-slate-100'
+                          : 'bg-transparent hover:bg-cyan-500/15 focus:bg-sky-500/35 focus:text-white text-slate-100'
                       }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -2211,7 +2293,7 @@ function App() {
             {/* COLUMNA 3: REPRODUCTOR DE CINE (CON CAMBIO DE AUDIO) O TEMPORADAS/CAPÍTULOS DE SERIES (42%) */}
             <section
               data-zone="player"
-              className={`md:col-span-5 md:h-full min-h-0 flex flex-col bg-gradient-to-b from-[#0A2246]/70 to-[#061326]/90 overflow-y-auto ${
+              className={`w-full md:flex-1 md:h-full min-h-0 flex flex-col bg-gradient-to-b from-[#0A2246]/70 to-[#061326]/90 overflow-y-auto ${
                 activeTab === 'SERIES' ? 'p-2 gap-1.5' : 'p-3 gap-2.5'
               }`}
             >

@@ -11,7 +11,7 @@ const { spawn } = require('child_process');
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 
-const SERVER_APP_VERSION = '6.4';
+const SERVER_APP_VERSION = '6.5';
 
 let ffmpegPath = null;
 try {

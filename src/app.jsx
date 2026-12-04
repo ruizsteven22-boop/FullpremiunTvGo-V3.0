@@ -76,7 +76,8 @@ function moveDpadFocus(direction) {
     if (direction === 38) { // Arriba
       if (idx > 0) return focusElementSmooth(list[idx - 1]);
       const headerItems = getZoneFocusables('header');
-      if (headerItems.length > 0) return focusElementSmooth(headerItems[0]);
+      const activeHeader = headerItems.find(el => el.getAttribute('data-active') === 'true') || headerItems[0];
+      if (activeHeader) return focusElementSmooth(activeHeader);
       return false;
     }
     if (direction === 40) { // Abajo
@@ -87,7 +88,9 @@ function moveDpadFocus(direction) {
       if (currentZone === 'categories') {
         const targetZone = document.querySelector('[data-zone="channels"]') ? 'channels' : 'catalog';
         const targetList = getZoneFocusables(targetZone);
-        const activeTarget = targetList.find(el => el.getAttribute('data-active') === 'true') || targetList.find(el => el.tagName !== 'INPUT') || targetList[0];
+        const activeTarget = targetList.find(el => el.getAttribute('data-active') === 'true')
+          || targetList.find(el => el.tagName !== 'INPUT' && el.getAttribute('data-role') !== 'search-btn')
+          || targetList[0];
         if (activeTarget) return focusElementSmooth(activeTarget);
       } else if (currentZone === 'channels') {
         const playerList = getZoneFocusables('player');
@@ -98,7 +101,9 @@ function moveDpadFocus(direction) {
     if (direction === 37) { // Izquierda
       if (currentZone === 'channels') {
         const catList = getZoneFocusables('categories');
-        const activeCat = catList.find(el => el.getAttribute('data-active') === 'true') || catList.find(el => el.tagName !== 'INPUT') || catList[0];
+        const activeCat = catList.find(el => el.getAttribute('data-active') === 'true')
+          || catList.find(el => el.tagName !== 'INPUT' && el.getAttribute('data-role') !== 'search-btn')
+          || catList[0];
         if (activeCat) return focusElementSmooth(activeCat);
       }
       return false;
@@ -165,9 +170,12 @@ function moveDpadFocus(direction) {
     if (direction === 39 && idx >= 0 && idx < headerList.length - 1) return focusElementSmooth(headerList[idx + 1]);
     if (direction === 40) {
       const catList = getZoneFocusables('categories');
-      const target = catList.find(el => el.getAttribute('data-active') === 'true') || catList.find(el => el.tagName !== 'INPUT') || catList[0];
+      const target = catList.find(el => el.getAttribute('data-active') === 'true')
+        || catList.find(el => el.tagName !== 'INPUT' && el.getAttribute('data-role') !== 'search-btn')
+        || catList[0];
       if (target) return focusElementSmooth(target);
     }
+    return false;
   }
 
   const selector = 'button:not(:disabled):not([tabindex="-1"]), a[href]:not([tabindex="-1"]), input:not(:disabled):not([tabindex="-1"]), [tabindex="0"]';
@@ -180,6 +188,13 @@ function moveDpadFocus(direction) {
   if (candidates.length === 0) return false;
 
   if (!active || active === document.body || !candidates.includes(active)) {
+    const catList = !fsOverlay ? getZoneFocusables('categories') : [];
+    if (catList.length > 0) {
+      const catTarget = catList.find(el => el.getAttribute('data-active') === 'true')
+        || catList.find(el => el.tagName !== 'INPUT' && el.getAttribute('data-role') !== 'search-btn')
+        || catList[0];
+      if (catTarget) return focusElementSmooth(catTarget);
+    }
     return focusElementSmooth(candidates[0]);
   }
 
@@ -389,6 +404,8 @@ function App() {
   const [focusedIndex, setFocusedIndex] = useState(0);
   const [search, setSearch] = useState('');
   const [catSearch, setCatSearch] = useState('');
+  const [catSearchOpen, setCatSearchOpen] = useState(false);
+  const [itemSearchOpen, setItemSearchOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadingStatus, setLoadingStatus] = useState('');
   const [clockText, setClockText] = useState(() => {
@@ -456,7 +473,7 @@ function App() {
     else enterFullscreen();
   };
 
-  const APP_VERSION = '6.3';
+  const APP_VERSION = '6.4';
   const connectingRef = useRef(false);
 
   const fetchJsonViaProxy = async (actionUrl, retries = 2) => {
@@ -872,9 +889,46 @@ function App() {
 
       if (keyCode >= 37 && keyCode <= 40) {
         if (e.defaultPrevented) return;
-        if (isInput && (keyCode === 37 || keyCode === 39)) return;
+        if (isInput) {
+          if (keyCode === 37 || keyCode === 39) {
+            if (activeEl.value && activeEl.value.length > 0) return;
+            e.preventDefault();
+            try { activeEl.blur(); } catch (_) {}
+            setCatSearchOpen(false);
+            setItemSearchOpen(false);
+            moveDpadFocus(keyCode);
+            return;
+          }
+          if (keyCode === 40 && !masterSearchOpen) {
+            e.preventDefault();
+            const zName = activeEl.closest ? activeEl.closest('[data-zone]')?.getAttribute('data-zone') : null;
+            try { activeEl.blur(); } catch (_) {}
+            setCatSearchOpen(false);
+            setItemSearchOpen(false);
+            if (zName) {
+              const zList = getZoneFocusables(zName);
+              const target = zList.find(el => el.tagName !== 'INPUT' && el.getAttribute('data-role') !== 'search-btn') || zList[0];
+              if (target) focusElementSmooth(target);
+              return;
+            }
+          }
+        }
         e.preventDefault();
         moveDpadFocus(keyCode);
+        return;
+      }
+
+      if (keyCode === 13 && isInput && !masterSearchOpen) {
+        e.preventDefault();
+        const zName = activeEl.closest ? activeEl.closest('[data-zone]')?.getAttribute('data-zone') : null;
+        try { activeEl.blur(); } catch (_) {}
+        setCatSearchOpen(false);
+        setItemSearchOpen(false);
+        if (zName) {
+          const zList = getZoneFocusables(zName);
+          const target = zList.find(el => el.tagName !== 'INPUT' && el.getAttribute('data-role') !== 'search-btn') || zList[0];
+          if (target) focusElementSmooth(target);
+        }
         return;
       }
 
@@ -889,6 +943,24 @@ function App() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [adminNotice, dismissedNotice, activeItem, selectedSerieInfo, auth, activeTab, viewMode, isPlayerFullscreen, masterSearchOpen, homePanel]);
+
+  useEffect(() => {
+    if (!auth || !deviceAccess.allowed) return;
+    const timer = setTimeout(() => {
+      if (viewMode === 'BROWSE') {
+        const catList = getZoneFocusables('categories');
+        const target =
+          catList.find((el) => el.getAttribute('data-active') === 'true') ||
+          catList.find((el) => el.tagName !== 'INPUT' && el.getAttribute('data-role') !== 'search-btn') ||
+          catList[0];
+        if (target) focusElementSmooth(target);
+      } else if (viewMode === 'HOME') {
+        const homeCards = getZoneFocusables('home-cards');
+        if (homeCards.length > 0) focusElementSmooth(homeCards[0]);
+      }
+    }, 80);
+    return () => clearTimeout(timer);
+  }, [auth, deviceAccess.allowed, viewMode, activeTab]);
 
   const recordHistory = (item) => {
     if (!item || !item.id || item.type === 'SERIE') return;
@@ -1127,6 +1199,8 @@ function App() {
     setSelectedCategory('ALL');
     setSearch('');
     setCatSearch('');
+    setCatSearchOpen(false);
+    setItemSearchOpen(false);
     setVisibleLimit(120);
     setSeriesEpisodes([]);
     setSelectedSerieInfo(null);
@@ -1137,6 +1211,8 @@ function App() {
     fetch(`/api/hls/stop?deviceId=${encodeURIComponent(deviceId)}`).catch(() => {});
     fetch(`/api/media/stop?deviceId=${encodeURIComponent(deviceId)}`).catch(() => {});
     exitFullscreen();
+    setCatSearchOpen(false);
+    setItemSearchOpen(false);
     setActiveItem(null);
     setSelectedSerieInfo(null);
     setSeriesEpisodes([]);
@@ -1218,6 +1294,7 @@ function App() {
               <span>🏠</span> Inicio
             </button>
             <button
+              data-active={activeTab === 'LIVE' ? 'true' : 'false'}
               onClick={() => handleTabChange('LIVE')}
               className={`px-3 py-1.5 rounded-lg font-bold text-xs transition flex items-center gap-1.5 whitespace-nowrap ${
                 activeTab === 'LIVE' ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black shadow-md' : 'bg-transparent text-slate-200 hover:bg-white/10 hover:text-white'
@@ -1226,6 +1303,7 @@ function App() {
               <span>📺</span> En Vivo <span className="text-[0.68rem] px-1.5 py-0.2 rounded-full bg-black/25 font-mono">{liveCatalog.length}</span>
             </button>
             <button
+              data-active={activeTab === 'MOVIES' ? 'true' : 'false'}
               onClick={() => handleTabChange('MOVIES')}
               className={`px-3 py-1.5 rounded-lg font-bold text-xs transition flex items-center gap-1.5 whitespace-nowrap ${
                 activeTab === 'MOVIES' ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black shadow-md' : 'bg-transparent text-slate-200 hover:bg-white/10 hover:text-white'
@@ -1234,6 +1312,7 @@ function App() {
               <span>🍿</span> Cine <span className="text-[0.68rem] px-1.5 py-0.2 rounded-full bg-black/25 font-mono">{moviesCatalog.length}</span>
             </button>
             <button
+              data-active={activeTab === 'SERIES' ? 'true' : 'false'}
               onClick={() => handleTabChange('SERIES')}
               className={`px-3 py-1.5 rounded-lg font-bold text-xs transition flex items-center gap-1.5 whitespace-nowrap ${
                 activeTab === 'SERIES' ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black shadow-md' : 'bg-transparent text-slate-200 hover:bg-white/10 hover:text-white'
@@ -1595,7 +1674,7 @@ function App() {
               </div>
 
               {/* BOTONES SECUNDARIOS DE ALTO CONTRASTE: FAVORITOS + HISTORIAL */}
-              <div data-zone="home-actions" className="grid grid-cols-2 gap-4 sm:gap-6 w-full max-w-3xl shrink-0">
+              <div data-zone="home-actions" className="mt-8 sm:mt-10 grid grid-cols-2 gap-4 sm:gap-6 w-full max-w-3xl shrink-0">
                 <button
                   onClick={() => setHomePanel('FAVORITES')}
                   className="py-3 px-5 rounded-xl bg-[#0B2246] hover:bg-[#133468] text-white font-extrabold text-xs sm:text-sm shadow-xl border-2 border-cyan-400/50 focus:border-cyan-300 flex items-center justify-center gap-2.5 transition"
@@ -1736,13 +1815,26 @@ function App() {
               className="md:col-span-3 md:h-full max-h-[32vh] md:max-h-none min-h-0 flex flex-col bg-[#051022] border-b md:border-b-0 md:border-r border-cyan-500/20"
             >
               <div className="p-2 border-b border-cyan-500/20 shrink-0">
-                <input
-                  type="text"
-                  placeholder="🔍 Buscar en categorías"
-                  value={catSearch}
-                  onChange={e => setCatSearch(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-[#0A1D38] border border-cyan-500/25 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
-                />
+                {isSmartTv && !catSearchOpen ? (
+                  <button
+                    type="button"
+                    data-role="search-btn"
+                    onClick={() => setCatSearchOpen(true)}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg bg-[#0A1D38] border border-cyan-500/25 text-xs text-slate-300 hover:border-cyan-400 truncate"
+                  >
+                    {catSearch ? `🔍 "${catSearch}" (OK editar)` : '🔍 Buscar en categorías'}
+                  </button>
+                ) : (
+                  <input
+                    autoFocus={isSmartTv && catSearchOpen}
+                    type="text"
+                    placeholder="🔍 Buscar en categorías"
+                    value={catSearch}
+                    onChange={e => setCatSearch(e.target.value)}
+                    onBlur={() => { if (isSmartTv) setCatSearchOpen(false); }}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-[#0A1D38] border border-cyan-500/25 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
+                  />
+                )}
               </div>
               <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-800/40">
                 <button
@@ -1798,24 +1890,37 @@ function App() {
               className="md:col-span-4 md:h-full max-h-[45vh] md:max-h-none min-h-0 flex flex-col bg-[#081930] border-b md:border-b-0 md:border-r border-cyan-500/20"
             >
               <div className="p-2 border-b border-cyan-500/20 shrink-0">
-                <input
-                  type="text"
-                  placeholder="🔍 Buscar canal..."
-                  value={search}
-                  onChange={e => { setSearch(e.target.value); setVisibleLimit(120); }}
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-[#0A1D38] border border-cyan-500/25 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
-                />
+                {isSmartTv && !itemSearchOpen ? (
+                  <button
+                    type="button"
+                    data-role="search-btn"
+                    onClick={() => setItemSearchOpen(true)}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg bg-[#0A1D38] border border-cyan-500/25 text-xs text-slate-300 hover:border-cyan-400 truncate"
+                  >
+                    {search ? `🔍 "${search}" (OK editar)` : '🔍 Buscar canal...'}
+                  </button>
+                ) : (
+                  <input
+                    autoFocus={isSmartTv && itemSearchOpen}
+                    type="text"
+                    placeholder="🔍 Buscar canal..."
+                    value={search}
+                    onChange={e => { setSearch(e.target.value); setVisibleLimit(120); }}
+                    onBlur={() => { if (isSmartTv) setItemSearchOpen(false); }}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-[#0A1D38] border border-cyan-500/25 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
+                  />
+                )}
               </div>
               <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-800/50">
                 {visibleItems.map((item, idx) => {
                   const isFav = favorites.includes(item.id);
                   const isSelected = activeItem?.id === item.id;
                   return (
-                    <div
+                    <button
+                      type="button"
                       key={item.id}
                       id={`item-${idx}`}
                       data-active={isSelected ? 'true' : 'false'}
-                      tabIndex={0}
                       onClick={() => {
                         setFocusedIndex(idx);
                         if (isSelected) {
@@ -1824,10 +1929,10 @@ function App() {
                           handleSelectItem(item);
                         }
                       }}
-                      className={`px-2.5 py-2 cursor-pointer transition flex items-center justify-between gap-2.5 ${
+                      className={`w-full text-left px-2.5 py-2 cursor-pointer transition flex items-center justify-between gap-2.5 ${
                         isSelected
                           ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black shadow-md'
-                          : 'hover:bg-cyan-500/15 text-slate-100'
+                          : 'bg-transparent hover:bg-cyan-500/15 text-slate-100'
                       }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -1848,7 +1953,7 @@ function App() {
                       {isFav && (
                         <span className="text-xs shrink-0" title="Favorito">⭐</span>
                       )}
-                    </div>
+                    </button>
                   );
                 })}
                 {visibleItems.length < filteredItems.length && (
@@ -1937,13 +2042,26 @@ function App() {
               className="md:col-span-3 md:h-full max-h-[32vh] md:max-h-none min-h-0 flex flex-col bg-[#051022] border-b md:border-b-0 md:border-r border-cyan-500/20"
             >
               <div className="p-2 border-b border-cyan-500/20 shrink-0">
-                <input
-                  type="text"
-                  placeholder={activeTab === 'MOVIES' ? '🔍 Buscar género cine...' : '🔍 Buscar género series...'}
-                  value={catSearch}
-                  onChange={e => setCatSearch(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-[#0A1D38] border border-cyan-500/25 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
-                />
+                {isSmartTv && !catSearchOpen ? (
+                  <button
+                    type="button"
+                    data-role="search-btn"
+                    onClick={() => setCatSearchOpen(true)}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg bg-[#0A1D38] border border-cyan-500/25 text-xs text-slate-300 hover:border-cyan-400 truncate"
+                  >
+                    {catSearch ? `🔍 "${catSearch}" (OK editar)` : (activeTab === 'MOVIES' ? '🔍 Buscar género cine...' : '🔍 Buscar género series...')}
+                  </button>
+                ) : (
+                  <input
+                    autoFocus={isSmartTv && catSearchOpen}
+                    type="text"
+                    placeholder={activeTab === 'MOVIES' ? '🔍 Buscar género cine...' : '🔍 Buscar género series...'}
+                    value={catSearch}
+                    onChange={e => setCatSearch(e.target.value)}
+                    onBlur={() => { if (isSmartTv) setCatSearchOpen(false); }}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-[#0A1D38] border border-cyan-500/25 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
+                  />
+                )}
               </div>
               <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-800/40">
                 <button
@@ -1999,13 +2117,26 @@ function App() {
               className="md:col-span-4 md:h-full max-h-[45vh] md:max-h-none min-h-0 flex flex-col bg-[#081930] border-b md:border-b-0 md:border-r border-cyan-500/20"
             >
               <div className="p-2 border-b border-cyan-500/20 shrink-0">
-                <input
-                  type="text"
-                  placeholder={activeTab === 'MOVIES' ? '🔍 Buscar película...' : '🔍 Buscar serie...'}
-                  value={search}
-                  onChange={e => { setSearch(e.target.value); setVisibleLimit(120); }}
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-[#0A1D38] border border-cyan-500/25 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
-                />
+                {isSmartTv && !itemSearchOpen ? (
+                  <button
+                    type="button"
+                    data-role="search-btn"
+                    onClick={() => setItemSearchOpen(true)}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg bg-[#0A1D38] border border-cyan-500/25 text-xs text-slate-300 hover:border-cyan-400 truncate"
+                  >
+                    {search ? `🔍 "${search}" (OK editar)` : (activeTab === 'MOVIES' ? '🔍 Buscar película...' : '🔍 Buscar serie...')}
+                  </button>
+                ) : (
+                  <input
+                    autoFocus={isSmartTv && itemSearchOpen}
+                    type="text"
+                    placeholder={activeTab === 'MOVIES' ? '🔍 Buscar película...' : '🔍 Buscar serie...'}
+                    value={search}
+                    onChange={e => { setSearch(e.target.value); setVisibleLimit(120); }}
+                    onBlur={() => { if (isSmartTv) setItemSearchOpen(false); }}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-[#0A1D38] border border-cyan-500/25 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
+                  />
+                )}
               </div>
               <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-800/50">
                 {visibleItems.map((item, idx) => {
@@ -2015,11 +2146,11 @@ function App() {
                     ? activeItem?.id === item.id
                     : selectedSerieInfo?.id === item.id;
                   return (
-                    <div
+                    <button
+                      type="button"
                       key={item.id}
                       id={`vod-item-${idx}`}
                       data-active={isSelected ? 'true' : 'false'}
-                      tabIndex={0}
                       onClick={() => {
                         setFocusedIndex(idx);
                         if (activeTab === 'MOVIES' && isSelected) {
@@ -2028,10 +2159,10 @@ function App() {
                           handleSelectItem(item);
                         }
                       }}
-                      className={`px-2.5 py-2 cursor-pointer transition flex items-center justify-between gap-2.5 ${
+                      className={`w-full text-left px-2.5 py-2 cursor-pointer transition flex items-center justify-between gap-2.5 ${
                         isSelected
                           ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black shadow-md'
-                          : 'hover:bg-cyan-500/15 text-slate-100'
+                          : 'bg-transparent hover:bg-cyan-500/15 text-slate-100'
                       }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -2063,7 +2194,7 @@ function App() {
                       {isFav && (
                         <span className="text-xs shrink-0" title="Favorito">⭐</span>
                       )}
-                    </div>
+                    </button>
                   );
                 })}
                 {visibleItems.length < filteredItems.length && (

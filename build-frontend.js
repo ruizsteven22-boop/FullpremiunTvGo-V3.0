@@ -71,12 +71,16 @@ const chrome69Fallback = `
   .flex.gap-4 > * + * { margin-left: 1rem; }
   .flex.gap-5 > * + * { margin-left: 1.25rem; }
   .flex.gap-6 > * + * { margin-left: 1.5rem; }
+  .flex.gap-8 > * + * { margin-left: 2rem; }
   .flex-col.gap-1 > * + * { margin-left: 0; margin-top: 0.25rem; }
   .flex-col.gap-1\\.5 > * + * { margin-left: 0; margin-top: 0.375rem; }
   .flex-col.gap-2 > * + * { margin-left: 0; margin-top: 0.5rem; }
   .flex-col.gap-2\\.5 > * + * { margin-left: 0; margin-top: 0.625rem; }
   .flex-col.gap-3 > * + * { margin-left: 0; margin-top: 0.75rem; }
   .flex-col.gap-4 > * + * { margin-left: 0; margin-top: 1rem; }
+  .flex-col.gap-5 > * + * { margin-left: 0; margin-top: 1.25rem; }
+  .flex-col.gap-6 > * + * { margin-left: 0; margin-top: 1.5rem; }
+  .flex-col.gap-8 > * + * { margin-left: 0; margin-top: 2rem; }
 }
 `.trim();
 

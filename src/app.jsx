@@ -703,6 +703,21 @@ function App() {
     return () => clearInterval(tick);
   }, []);
 
+  const restoreBackgroundFocus = () => {
+    [90, 260].forEach((ms) => {
+      setTimeout(() => {
+        if (document.querySelector('[data-zone="fs-overlay"]')) return;
+        const active = document.activeElement;
+        const inBg = active && active.closest && (active.closest('[data-zone="player"]') || active.closest('[data-zone="channels"]'));
+        if (inBg) return;
+        if (!focusPlayerDefault()) {
+          const ch = getZoneFocusables('channels');
+          if (ch.length > 0) focusElementSmooth(ch.find((el) => el.getAttribute('data-active') === 'true') || ch[0]);
+        }
+      }, ms);
+    });
+  };
+
   useEffect(() => {
     const onFsChange = () => {
       const isNative = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
@@ -711,6 +726,7 @@ function App() {
       } else if (wasNativeFsRef.current) {
         wasNativeFsRef.current = false;
         setIsPlayerFullscreen(false);
+        restoreBackgroundFocus();
       }
     };
     document.addEventListener('fullscreenchange', onFsChange);
@@ -742,12 +758,7 @@ function App() {
         document.webkitExitFullscreen();
       }
     } catch (_) {}
-    setTimeout(() => {
-      if (!focusPlayerDefault()) {
-        const ch = getZoneFocusables('channels');
-        if (ch.length > 0) focusElementSmooth(ch.find((el) => el.getAttribute('data-active') === 'true') || ch[0]);
-      }
-    }, 80);
+    restoreBackgroundFocus();
   };
 
   const triggerVideoFullscreen = () => {

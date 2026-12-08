@@ -254,6 +254,82 @@ function moveDpadFocus(direction) {
     return true;
   }
 
+  // Modal Favoritos / Historial en Home: atrapar foco D-Pad dentro del modal
+  const homePanelEl = document.querySelector('[data-zone="home-panel"]');
+  if (homePanelEl) {
+    const headerBtns = getSubzoneFocusables('home-panel-header');
+    const tabBtns = getSubzoneFocusables('home-panel-tabs');
+    const listBtns = getSubzoneFocusables('home-panel-list');
+    const curSub = active && active.closest ? active.closest('[data-subzone]')?.getAttribute('data-subzone') : null;
+
+    const focusListDefault = () => {
+      if (listBtns.length > 0) return focusElementSmooth(listBtns[0]);
+      if (tabBtns.length > 0) return focusElementSmooth(tabBtns.find((b) => b.getAttribute('data-active') === 'true') || tabBtns[0]);
+      if (headerBtns.length > 0) return focusElementSmooth(headerBtns[0]);
+      return true;
+    };
+
+    if (curSub === 'home-panel-header') {
+      const idx = headerBtns.indexOf(active);
+      if (direction === 37 && idx > 0) return focusElementSmooth(headerBtns[idx - 1]);
+      if (direction === 39 && idx >= 0 && idx < headerBtns.length - 1) return focusElementSmooth(headerBtns[idx + 1]);
+      if (direction === 40) {
+        if (tabBtns.length > 0) return focusElementSmooth(tabBtns.find((b) => b.getAttribute('data-active') === 'true') || tabBtns[0]);
+        if (listBtns.length > 0) return focusElementSmooth(listBtns[0]);
+      }
+      return true;
+    }
+
+    if (curSub === 'home-panel-tabs') {
+      const idx = tabBtns.indexOf(active);
+      if (direction === 37 && idx > 0) return focusElementSmooth(tabBtns[idx - 1]);
+      if (direction === 39 && idx >= 0 && idx < tabBtns.length - 1) return focusElementSmooth(tabBtns[idx + 1]);
+      if (direction === 38 && headerBtns.length > 0) return focusElementSmooth(headerBtns[0]);
+      if (direction === 40 && listBtns.length > 0) return focusElementSmooth(listBtns[0]);
+      return true;
+    }
+
+    if (curSub === 'home-panel-list') {
+      const idx = listBtns.indexOf(active);
+      if (idx === -1) return focusListDefault();
+      if (direction === 37) {
+        if (idx > 0) return focusElementSmooth(listBtns[idx - 1]);
+        return true;
+      }
+      if (direction === 39) {
+        if (idx < listBtns.length - 1) return focusElementSmooth(listBtns[idx + 1]);
+        return true;
+      }
+      const curR = active.getBoundingClientRect();
+      const cx = curR.left + curR.width / 2;
+      const cy = curR.top + curR.height / 2;
+      let best = null;
+      let bestScore = Infinity;
+      for (const el of listBtns) {
+        if (el === active) continue;
+        const r = el.getBoundingClientRect();
+        const ex = r.left + r.width / 2;
+        const ey = r.top + r.height / 2;
+        const dy = ey - cy;
+        if (direction === 38 && dy < -10) {
+          const score = -dy + Math.abs(ex - cx) * 1.4;
+          if (score < bestScore) { bestScore = score; best = el; }
+        } else if (direction === 40 && dy > 10) {
+          const score = dy + Math.abs(ex - cx) * 1.4;
+          if (score < bestScore) { bestScore = score; best = el; }
+        }
+      }
+      if (best) return focusElementSmooth(best);
+      if (direction === 38) {
+        if (tabBtns.length > 0) return focusElementSmooth(tabBtns.find((b) => b.getAttribute('data-active') === 'true') || tabBtns[0]);
+        if (headerBtns.length > 0) return focusElementSmooth(headerBtns[0]);
+      }
+      return true;
+    }
+
+    return focusListDefault();
+  }
+
   const currentZoneEl = active && active.closest ? active.closest('[data-zone]') : null;
   const currentZone = currentZoneEl ? currentZoneEl.getAttribute('data-zone') : null;
 
@@ -640,6 +716,22 @@ function App() {
       return [];
     }
   });
+  const [resumeMap, setResumeMap] = useState(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('tvgo_resume_progress_v1') || '{}');
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  });
+  const [autoNextEpisode, setAutoNextEpisode] = useState(() => {
+    try {
+      return localStorage.getItem('tvgo_auto_next_ep') !== 'false';
+    } catch (_) {
+      return true;
+    }
+  });
+  const [homePanelTab, setHomePanelTab] = useState('ALL');
 
   const [activeServerHost, setActiveServerHost] = useState(OFFICIAL_SERVER_HOST);
   const [username, setUsername] = useState('');
@@ -766,7 +858,7 @@ function App() {
     else enterFullscreen();
   };
 
-  const APP_VERSION = '6.7';
+  const APP_VERSION = '6.8';
   const connectingRef = useRef(false);
 
   const fetchJsonViaProxy = async (actionUrl, retries = 2) => {
@@ -1264,6 +1356,33 @@ function App() {
     return () => clearTimeout(timer);
   }, [auth, deviceAccess.allowed, viewMode, activeTab]);
 
+  useEffect(() => {
+    if (!auth || !deviceAccess.allowed) return;
+    if (homePanel) {
+      const timer = setTimeout(() => {
+        const listBtns = getSubzoneFocusables('home-panel-list');
+        if (listBtns.length > 0) { focusElementSmooth(listBtns[0]); return; }
+        const tabBtns = getSubzoneFocusables('home-panel-tabs');
+        if (tabBtns.length > 0) { focusElementSmooth(tabBtns.find((b) => b.getAttribute('data-active') === 'true') || tabBtns[0]); return; }
+        const hdrBtns = getSubzoneFocusables('home-panel-header');
+        if (hdrBtns.length > 0) focusElementSmooth(hdrBtns[0]);
+      }, 60);
+      return () => clearTimeout(timer);
+    }
+    if (viewMode === 'HOME') {
+      const timer = setTimeout(() => {
+        const acts = getZoneFocusables('home-actions');
+        const cards = getZoneFocusables('home-cards');
+        if (acts.length > 0 && document.activeElement === document.body) {
+          focusElementSmooth(acts[0]);
+        } else if (cards.length > 0 && document.activeElement === document.body) {
+          focusElementSmooth(cards[0]);
+        }
+      }, 60);
+      return () => clearTimeout(timer);
+    }
+  }, [homePanel, homePanelTab, auth, deviceAccess.allowed, viewMode]);
+
   const recordHistory = (item) => {
     if (!item || !item.id || item.type === 'SERIE') return;
     setWatchHistory((prev) => {
@@ -1289,6 +1408,88 @@ function App() {
     });
   };
 
+  const toggleAutoNextEpisode = () => {
+    setAutoNextEpisode((prev) => {
+      const next = !prev;
+      try { localStorage.setItem('tvgo_auto_next_ep', next ? 'true' : 'false'); } catch (_) {}
+      return next;
+    });
+  };
+
+  const persistResumeMap = (nextObj) => {
+    try {
+      const keys = Object.keys(nextObj);
+      if (keys.length > 60) {
+        const sorted = keys.sort((a, b) => (nextObj[b]?.updatedAt || 0) - (nextObj[a]?.updatedAt || 0)).slice(0, 60);
+        const trimmed = {};
+        sorted.forEach((k) => { trimmed[k] = nextObj[k]; });
+        localStorage.setItem('tvgo_resume_progress_v1', JSON.stringify(trimmed));
+        return trimmed;
+      }
+      localStorage.setItem('tvgo_resume_progress_v1', JSON.stringify(nextObj));
+    } catch (_) {}
+    return nextObj;
+  };
+
+  const savePlaybackProgress = (entryItem, timeSec, durationSec) => {
+    if (!entryItem || !entryItem.id || entryItem.type === 'LIVE' || entryItem.type === 'SERIE') return;
+    const t = Math.floor(Number(timeSec) || 0);
+    const d = Math.floor(Number(durationSec) || 0);
+    if (t < 10) return;
+
+    setResumeMap((prev) => {
+      const next = { ...prev };
+      if (d > 60 && t >= d * 0.94) {
+        delete next[entryItem.id];
+        if (entryItem.seriesItemId && next[entryItem.seriesItemId]?.episodeId === entryItem.id) {
+          delete next[entryItem.seriesItemId];
+        }
+        return persistResumeMap(next);
+      }
+      const rec = {
+        id: entryItem.id,
+        type: entryItem.type,
+        streamId: entryItem.streamId,
+        title: entryItem.title,
+        shortTitle: entryItem.shortTitle || '',
+        logo: entryItem.logo || '',
+        categoryId: entryItem.categoryId || '',
+        categoryName: entryItem.categoryName || '',
+        ext: entryItem.ext || '',
+        streamUrl: entryItem.streamUrl || '',
+        fhdStreamUrl: entryItem.fhdStreamUrl || null,
+        seriesId: entryItem.seriesId || null,
+        seriesItemId: entryItem.seriesItemId || null,
+        seriesTitle: entryItem.seriesTitle || '',
+        seasonNum: entryItem.seasonNum || '',
+        episodeNum: entryItem.episodeNum || '',
+        timeSec: t,
+        durationSec: d,
+        updatedAt: Date.now()
+      };
+      next[entryItem.id] = rec;
+      if (entryItem.type === 'EPISODE' && entryItem.seriesItemId) {
+        next[entryItem.seriesItemId] = {
+          ...rec,
+          id: entryItem.seriesItemId,
+          episodeId: entryItem.id,
+          isSeriesPointer: true
+        };
+      }
+      return persistResumeMap(next);
+    });
+  };
+
+  const clearPlaybackProgress = (id, extraId = null) => {
+    if (!id && !extraId) return;
+    setResumeMap((prev) => {
+      const next = { ...prev };
+      if (id) delete next[id];
+      if (extraId) delete next[extraId];
+      return persistResumeMap(next);
+    });
+  };
+
   const toggleFavorite = (itemId, e) => {
     if (e) e.stopPropagation();
     setFavorites(prev => {
@@ -1298,7 +1499,7 @@ function App() {
     });
   };
 
-  const handleSelectItem = async (item) => {
+  const handleSelectItem = async (item, opts = {}) => {
     if (!item) return;
     if (item.type === 'SERIE') {
       setSelectedSerieInfo(item);
@@ -1332,6 +1533,11 @@ function App() {
               type: 'EPISODE',
               id: `ep-${ep.id}`,
               streamId: ep.id,
+              seriesId: item.seriesId,
+              seriesItemId: item.id,
+              seriesTitle: item.title,
+              logo: item.logo || '',
+              categoryName: item.categoryName || '',
               seasonNum: cleanSeason,
               episodeNum: epNum,
               shortTitle: `E${epNum} · ${cleanEpTitle}`,
@@ -1342,12 +1548,22 @@ function App() {
           });
         });
         setSeriesEpisodes(epList);
-        if (seasonKeys.length > 0) {
-          setSelectedSeason(String(seasonKeys[0]).trim());
-        }
-        if (epList.length > 0) {
-          setActiveItem(epList[0]);
-          recordHistory(epList[0]);
+        const savedEpId = opts.fromStart ? null : (opts.resumeEpisodeId || resumeMap[item.id]?.episodeId || null);
+        const resumeEp = savedEpId ? epList.find((e) => e.id === savedEpId) : null;
+        if (resumeEp) {
+          setSelectedSeason(String(resumeEp.seasonNum).trim());
+          setActiveItem(resumeEp);
+          recordHistory(resumeEp);
+          if (opts.autoFullscreen) enterFullscreen();
+        } else {
+          if (seasonKeys.length > 0) {
+            setSelectedSeason(String(seasonKeys[0]).trim());
+          }
+          if (epList.length > 0) {
+            setActiveItem(epList[0]);
+            recordHistory(epList[0]);
+            if (opts.autoFullscreen) enterFullscreen();
+          }
         }
       } catch (_) {
         alert('No se pudieron obtener los capítulos.');
@@ -1357,6 +1573,7 @@ function App() {
     } else {
       setActiveItem(item);
       recordHistory(item);
+      if (opts.autoFullscreen) enterFullscreen();
     }
   };
 
@@ -1478,6 +1695,24 @@ function App() {
     ];
   }, [favorites, liveCatalog, moviesCatalog, seriesCatalog]);
 
+  const continueWatchingItems = useMemo(() => {
+    const entries = Object.values(resumeMap || {});
+    if (entries.length === 0) return [];
+    const favSet = new Set(favorites || []);
+    const seriesPtrIds = new Set(entries.filter((e) => e && e.isSeriesPointer && e.episodeId).map((e) => e.episodeId));
+    return entries
+      .filter((e) => {
+        if (!e || !e.id || (e.timeSec || 0) < 10) return false;
+        if (e.type === 'EPISODE' && !e.isSeriesPointer && seriesPtrIds.has(e.id)) return false;
+        return e.type === 'MOVIE' || e.type === 'EPISODE' || e.isSeriesPointer;
+      })
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+      .map((e) => ({
+        ...e,
+        isFavorite: favSet.has(e.seriesItemId || e.id)
+      }));
+  }, [resumeMap, favorites]);
+
   const masterSearchResults = useMemo(() => {
     const q = masterQuery.trim().toLowerCase();
     if (q.length < 2) return { live: [], movies: [], series: [] };
@@ -1535,10 +1770,56 @@ function App() {
     setVisibleLimit(120);
   };
 
+  const handleResumeItem = (entry, fromStart = false) => {
+    if (!entry) return;
+    setMasterSearchOpen(false);
+    setHomePanel(null);
+    const epId = entry.episodeId || (entry.type === 'EPISODE' ? entry.id : null);
+    if (fromStart) {
+      clearPlaybackProgress(epId || entry.id, entry.seriesItemId || (entry.isSeriesPointer ? entry.id : null));
+    }
+    if (entry.type === 'MOVIE') {
+      const freshMovie = moviesCatalog.find((m) => m.id === entry.id) || entry;
+      setActiveTab('MOVIES');
+      setViewMode('BROWSE');
+      setSelectedCategory('ALL');
+      setSearch('');
+      setActiveItem(freshMovie);
+      recordHistory(freshMovie);
+      enterFullscreen();
+      return;
+    }
+    if (entry.type === 'SERIE' || entry.type === 'EPISODE' || entry.isSeriesPointer) {
+      const parentSerie =
+        seriesCatalog.find((s) => s.id === (entry.seriesItemId || (entry.type === 'SERIE' ? entry.id : ''))) ||
+        (entry.seriesId ? seriesCatalog.find((s) => String(s.seriesId) === String(entry.seriesId)) : null);
+      setActiveTab('SERIES');
+      setViewMode('BROWSE');
+      setSelectedCategory('ALL');
+      setSearch('');
+      if (parentSerie) {
+        handleSelectItem(parentSerie, {
+          resumeEpisodeId: fromStart ? null : epId,
+          fromStart,
+          autoFullscreen: true
+        });
+      } else {
+        setActiveItem(entry);
+        recordHistory(entry);
+        enterFullscreen();
+      }
+    }
+  };
+
   const handleOpenQuickItem = (entry) => {
     if (!entry) return;
     setMasterSearchOpen(false);
     setHomePanel(null);
+    const savedProg = resumeMap[entry.id];
+    if (savedProg && savedProg.timeSec >= 10 && (entry.type === 'MOVIE' || entry.type === 'SERIE' || entry.type === 'EPISODE')) {
+      handleResumeItem(savedProg.isSeriesPointer ? savedProg : entry, false);
+      return;
+    }
     exitFullscreen();
     if (entry.type === 'LIVE') {
       setActiveTab('LIVE');
@@ -1642,7 +1923,7 @@ function App() {
         <div className="flex items-center gap-2 shrink-0">
           <div className="hidden md:flex flex-col items-end text-right leading-tight pr-1">
             <span className="text-xs font-bold text-white font-mono">{clockText.time}</span>
-            <span className="text-[10px] text-cyan-200/80 capitalize">{clockText.date}</span>
+            <span className="text-[0.72rem] text-cyan-200/80 capitalize">{clockText.date}</span>
           </div>
 
           {!isSmartTv && (
@@ -1702,9 +1983,9 @@ function App() {
             {adminNotice.showWhatsApp && (
               <div className="p-3.5 rounded-2xl bg-emerald-950/60 border border-emerald-500/40 flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs text-emerald-200">
-                  <span className="block font-bold uppercase text-[10px] text-emerald-400">Soporte y Activaciones WhatsApp</span>
+                  <span className="block font-bold uppercase text-[0.72rem] text-emerald-400">Soporte y Activaciones WhatsApp</span>
                   <span className="font-mono font-bold text-sm text-white">+56 9 7942 9123</span>
-                  <span className="block text-[11px] text-emerald-300/80 mt-0.5">Tu ID: {deviceId}</span>
+                  <span className="block text-[0.78rem] text-emerald-300/80 mt-0.5">Tu ID: {deviceId}</span>
                 </div>
                 <a
                   href={`https://wa.me/56979429123?text=${encodeURIComponent(`Hola! Vi el aviso en Full Premium TvGo. Mi pantalla es ${deviceId} (PIN ${devicePin})`)}`}
@@ -1745,7 +2026,7 @@ function App() {
                 href={`https://wa.me/56979429123?text=${encodeURIComponent(`Hola! Vi el aviso en Full Premium TvGo. Mi pantalla es ${deviceId}`)}`}
                 target="_blank"
                 rel="noreferrer"
-                className="px-2.5 py-1 rounded-full bg-emerald-600/90 hover:bg-emerald-500 text-white text-[11px] font-bold whitespace-nowrap transition"
+                className="px-2.5 py-1 rounded-full bg-emerald-600/90 hover:bg-emerald-500 text-white text-[0.78rem] font-bold whitespace-nowrap transition"
               >
                 💬 WhatsApp +56 9 7942 9123
               </a>
@@ -1779,18 +2060,18 @@ function App() {
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="p-3 rounded-2xl bg-slate-900/90 border border-slate-800 text-center space-y-0.5">
-                  <span className="text-[10px] font-extrabold uppercase text-slate-400">ID de esta Pantalla</span>
+                  <span className="text-[0.72rem] font-extrabold uppercase text-slate-400">ID de esta Pantalla</span>
                   <div className="text-base font-mono font-black text-cyan-300 select-all tracking-wider">{deviceId}</div>
                 </div>
                 <div className="p-3 rounded-2xl bg-slate-900/90 border border-slate-800 text-center space-y-0.5">
-                  <span className="text-[10px] font-extrabold uppercase text-slate-400">Tu Clave PIN Fijo</span>
+                  <span className="text-[0.72rem] font-extrabold uppercase text-slate-400">Tu Clave PIN Fijo</span>
                   <div className="text-xl font-mono font-black text-emerald-400 tracking-widest">{devicePin}</div>
                 </div>
               </div>
 
               <div className="p-3 rounded-2xl bg-slate-900/60 border border-slate-800 text-xs text-slate-300 space-y-0.5">
                 <div>Ingresa a <strong className="text-cyan-300">app.fullpremiumtvcl.com/client.html</strong> con tu ID y PIN para activar tu año.</div>
-                <div className="text-[11px] text-slate-400">Soporte: WhatsApp <strong>+56979429123</strong> | <strong>activations@app.fullpremiumtvcl.com</strong></div>
+                <div className="text-[0.78rem] text-slate-400">Soporte: WhatsApp <strong>+56979429123</strong> | <strong>activations@app.fullpremiumtvcl.com</strong></div>
               </div>
 
               <button
@@ -1820,12 +2101,12 @@ function App() {
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="p-3 rounded-2xl bg-slate-950/70 border border-cyan-500/20 text-center space-y-0.5">
-                  <span className="text-[10px] font-extrabold uppercase text-slate-400">ID de esta Pantalla</span>
+                  <span className="text-[0.72rem] font-extrabold uppercase text-slate-400">ID de esta Pantalla</span>
                   <div className="text-base font-mono font-black text-cyan-300 select-all tracking-wider">{deviceId}</div>
                 </div>
 
                 <div className="p-3 rounded-2xl bg-slate-950/70 border border-cyan-500/20 text-center space-y-0.5">
-                  <span className="text-[10px] font-extrabold uppercase text-slate-400">Tu Clave PIN Fijo</span>
+                  <span className="text-[0.72rem] font-extrabold uppercase text-slate-400">Tu Clave PIN Fijo</span>
                   <div className="text-xl font-mono font-black text-emerald-400 tracking-widest">{devicePin}</div>
                 </div>
               </div>
@@ -1834,7 +2115,7 @@ function App() {
                 <div className="font-bold text-white flex items-center gap-1.5">
                   <span>📲</span> ¿Cómo cargar tus listas?
                 </div>
-                <ol className="list-decimal list-inside space-y-0.5 text-[11px] text-slate-300">
+                <ol className="list-decimal list-inside space-y-0.5 text-[0.78rem] text-slate-300">
                   <li>Entra desde tu celular a: <strong className="text-cyan-300">app.fullpremiumtvcl.com/client.html</strong></li>
                   <li>Digita tu <strong>ID</strong> y <strong>PIN</strong> fijo que ves arriba.</li>
                   <li>Guarda tu cuenta Xtream o enlace — entrará automáticamente o presiona el botón de abajo.</li>
@@ -1850,7 +2131,7 @@ function App() {
                 <span>🔄</span> {loading ? loadingStatus : 'Sincronizar y Entrar'}
               </button>
 
-              <div className="text-center text-[10px] text-slate-400">
+              <div className="text-center text-[0.72rem] text-slate-400">
                 Soporte: WhatsApp <strong className="text-slate-200">+56979429123</strong> | <strong className="text-slate-200">activations@app.fullpremiumtvcl.com</strong>
               </div>
             </div>
@@ -1992,11 +2273,16 @@ function App() {
               {/* BOTONES SECUNDARIOS DE ALTO CONTRASTE: FAVORITOS + HISTORIAL */}
               <div data-zone="home-actions" className="mt-8 sm:mt-10 grid grid-cols-2 gap-4 sm:gap-6 w-full max-w-3xl shrink-0">
                 <button
-                  onClick={() => setHomePanel('FAVORITES')}
+                  onClick={() => {
+                    setHomePanelTab(allFavoritesItems.length === 0 && continueWatchingItems.length > 0 ? 'RESUME' : 'ALL');
+                    setHomePanel('FAVORITES');
+                  }}
                   className="py-3 px-5 rounded-xl bg-[#0B2246] hover:bg-[#133468] text-white font-extrabold text-xs sm:text-sm shadow-xl border-2 border-cyan-400/50 focus:border-cyan-300 flex items-center justify-center gap-2.5 transition"
                 >
                   <span className="text-amber-400 text-base">⭐</span>
-                  <span className="tracking-wide uppercase">Favoritos ({allFavoritesItems.length})</span>
+                  <span className="tracking-wide uppercase">
+                    Favoritos ({allFavoritesItems.length}){continueWatchingItems.length > 0 ? ` · ▶ ${continueWatchingItems.length}` : ''}
+                  </span>
                 </button>
                 <button
                   onClick={() => setHomePanel('HISTORY')}
@@ -2062,7 +2348,7 @@ function App() {
                                   className="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-cyan-500/20 text-left text-xs font-bold text-white flex items-center justify-between gap-2"
                                 >
                                   <span className="truncate">{it.title}</span>
-                                  <span className="text-[10px] text-cyan-300 shrink-0">{it.categoryName}</span>
+                                  <span className="text-[0.72rem] text-cyan-300 shrink-0">{it.categoryName}</span>
                                 </button>
                               ))}
                             </div>
@@ -2080,42 +2366,211 @@ function App() {
               </div>
             )}
 
-            {/* MODAL FAVORITOS / HISTORIAL DESDE HOME */}
+            {/* MODAL FAVORITOS (CON REANUDAR) / HISTORIAL DESDE HOME */}
             {homePanel && (
-              <div className="fixed inset-0 z-[120] bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-                <div className="w-full max-w-3xl max-h-[82vh] bg-[#07152B] border border-cyan-400/40 rounded-2xl p-4 flex flex-col gap-3 shadow-2xl">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-base font-black text-white">
-                      {homePanel === 'FAVORITES' ? `⭐ Favoritos (${allFavoritesItems.length})` : `🕘 Historial reciente (${watchHistory.length})`}
+              <div className="fixed inset-0 z-[120] bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+                <div
+                  data-zone="home-panel"
+                  className="w-full max-w-4xl max-h-[85vh] bg-[#07152B] border border-cyan-400/40 rounded-2xl p-4 sm:p-5 flex flex-col gap-3 shadow-2xl"
+                >
+                  <div data-subzone="home-panel-header" className="flex items-center justify-between gap-3 shrink-0">
+                    <h3 className="text-base sm:text-lg font-black text-white">
+                      {homePanel === 'FAVORITES'
+                        ? `⭐ Favoritos y Continuar Viendo`
+                        : `🕘 Historial reciente (${watchHistory.length})`}
                     </h3>
                     <button
-                      autoFocus
                       onClick={() => setHomePanel(null)}
-                      className="px-4 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white"
+                      className="px-4 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs sm:text-sm font-bold text-white"
                     >
-                      Cerrar (ESC)
+                      Cerrar (Volver)
                     </button>
                   </div>
-                  <div className="flex-1 min-h-0 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2 pr-1">
-                    {(homePanel === 'FAVORITES' ? allFavoritesItems : watchHistory).length === 0 ? (
-                      <div className="col-span-full py-10 text-center text-xs text-slate-400">
-                        {homePanel === 'FAVORITES'
-                          ? 'Aún no has guardado favoritos. Marca ⭐ en cualquier canal, película o serie.'
-                          : 'Aún no has reproducido canales, películas o capítulos.'}
+
+                  {homePanel === 'FAVORITES' && (
+                    <div data-subzone="home-panel-tabs" className="flex items-center gap-2 border-b border-cyan-500/20 pb-2.5 shrink-0">
+                      <button
+                        data-active={homePanelTab === 'ALL' ? 'true' : 'false'}
+                        onClick={() => setHomePanelTab('ALL')}
+                        className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-black transition ${
+                          homePanelTab === 'ALL'
+                            ? 'bg-sky-400 text-slate-950 shadow-lg'
+                            : 'bg-slate-900/90 text-slate-200 hover:bg-white/10'
+                        }`}
+                      >
+                        ⭐ Favoritos ({allFavoritesItems.length})
+                      </button>
+                      <button
+                        data-active={homePanelTab === 'RESUME' ? 'true' : 'false'}
+                        onClick={() => setHomePanelTab('RESUME')}
+                        className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-black transition ${
+                          homePanelTab === 'RESUME'
+                            ? 'bg-amber-400 text-slate-950 shadow-lg'
+                            : 'bg-slate-900/90 text-slate-200 hover:bg-white/10'
+                        }`}
+                      >
+                        ▶ Continuar viendo ({continueWatchingItems.length})
+                      </button>
+                    </div>
+                  )}
+
+                  <div data-subzone="home-panel-list" className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-1">
+                    {homePanel === 'FAVORITES' && homePanelTab === 'RESUME' ? (
+                      continueWatchingItems.length === 0 ? (
+                        <div className="py-10 text-center text-xs sm:text-sm text-slate-400">
+                          Todavía no tienes películas o series pausadas a medias. Reproduce una película o capítulo al menos 10 segundos para poder reanudarlo aquí.
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {continueWatchingItems.map((it) => {
+                            const pct = it.durationSec > 0 ? Math.min(100, Math.round((it.timeSec / it.durationSec) * 100)) : 25;
+                            return (
+                              <div
+                                key={`resume-${it.id}`}
+                                className="p-3 rounded-xl bg-slate-900/95 border border-cyan-500/25 flex flex-col gap-2"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0 flex-1">
+                                    <div className="text-xs sm:text-sm font-black text-white truncate">
+                                      {it.seriesTitle ? `${it.seriesTitle}` : it.title}
+                                    </div>
+                                    <div className="text-[0.72rem] text-cyan-300 font-semibold truncate mt-0.5">
+                                      {it.seasonNum
+                                        ? `T${it.seasonNum}:E${it.episodeNum} · ${it.shortTitle || it.title}`
+                                        : (it.categoryName || 'Película')}
+                                    </div>
+                                  </div>
+                                  <span className="text-[0.68rem] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold shrink-0">
+                                    {formatDuration(it.timeSec)}{it.durationSec > 0 ? ` / ${formatDuration(it.durationSec)}` : ''}
+                                  </span>
+                                </div>
+                                <div className="w-full h-1.5 bg-white/15 rounded-full overflow-hidden">
+                                  <div className="h-full bg-amber-400 rounded-full" style={{ width: `${pct}%` }} />
+                                </div>
+                                <div className="flex items-center gap-2 pt-0.5">
+                                  <button
+                                    data-action="resume-item"
+                                    onClick={() => handleResumeItem(it, false)}
+                                    className="flex-1 py-1.5 px-3 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5"
+                                  >
+                                    ▶ Reanudar en {formatDuration(it.timeSec)}
+                                  </button>
+                                  <button
+                                    data-action="restart-item"
+                                    onClick={() => handleResumeItem(it, true)}
+                                    className="py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 font-bold text-xs shrink-0"
+                                  >
+                                    ↺ Inicio
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )
+                    ) : homePanel === 'FAVORITES' ? (
+                      <>
+                        {continueWatchingItems.length > 0 && (
+                          <div className="space-y-2 pb-2 border-b border-cyan-500/20">
+                            <div className="text-xs font-black uppercase tracking-wider text-amber-300 flex items-center justify-between">
+                              <span>▶ Reanudar donde lo dejaste</span>
+                              <span className="text-[0.72rem] text-cyan-300 font-semibold">{continueWatchingItems.length} disponibles</span>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {continueWatchingItems.slice(0, 4).map((it) => {
+                                const pct = it.durationSec > 0 ? Math.min(100, Math.round((it.timeSec / it.durationSec) * 100)) : 25;
+                                return (
+                                  <button
+                                    key={`quick-resume-${it.id}`}
+                                    data-action="resume-item"
+                                    onClick={() => handleResumeItem(it, false)}
+                                    className="px-3 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-left flex flex-col gap-1.5"
+                                  >
+                                    <div className="flex items-center justify-between gap-2 w-full">
+                                      <span className="text-xs font-black text-white truncate">
+                                        {it.seriesTitle ? `${it.seriesTitle} (T${it.seasonNum}:E${it.episodeNum})` : it.title}
+                                      </span>
+                                      <span className="text-[0.72rem] font-black text-amber-300 shrink-0">
+                                        ▶ {formatDuration(it.timeSec)}
+                                      </span>
+                                    </div>
+                                    <div className="w-full h-1 bg-white/15 rounded-full overflow-hidden">
+                                      <div className="h-full bg-amber-400 rounded-full" style={{ width: `${pct}%` }} />
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                        {allFavoritesItems.length === 0 ? (
+                          <div className="py-8 text-center text-xs sm:text-sm text-slate-400">
+                            Aún no has guardado favoritos. Marca ☆ en cualquier canal, película o serie (o usa la pestaña ▶ Continuar viendo).
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {allFavoritesItems.map((it) => {
+                              const prog = resumeMap[it.id];
+                              const hasProg = Boolean(prog && prog.timeSec >= 10 && it.type !== 'LIVE');
+                              const pct = hasProg && prog.durationSec > 0 ? Math.min(100, Math.round((prog.timeSec / prog.durationSec) * 100)) : 25;
+                              return (
+                                <button
+                                  key={`${it.id}-fav`}
+                                  onClick={() => handleOpenQuickItem(it)}
+                                  className="px-3 py-2.5 rounded-xl bg-slate-900/90 hover:bg-cyan-500/20 text-left text-xs font-bold text-white flex flex-col gap-1.5 border border-slate-800"
+                                >
+                                  <div className="flex items-center justify-between gap-2 w-full">
+                                    <span className="truncate">{it.title}</span>
+                                    <span className="text-[0.72rem] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 shrink-0">
+                                      {it.type === 'LIVE' ? 'TV' : it.type === 'MOVIE' ? 'Cine' : 'Serie'}
+                                    </span>
+                                  </div>
+                                  {hasProg && (
+                                    <>
+                                      <div className="text-[0.7rem] font-black text-amber-300 truncate">
+                                        ▶ Reanudar {prog.seasonNum ? `T${prog.seasonNum}:E${prog.episodeNum} · ` : ''}{formatDuration(prog.timeSec)}
+                                      </div>
+                                      <div className="w-full h-1 bg-white/15 rounded-full overflow-hidden">
+                                        <div className="h-full bg-amber-400 rounded-full" style={{ width: `${pct}%` }} />
+                                      </div>
+                                    </>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </>
+                    ) : watchHistory.length === 0 ? (
+                      <div className="py-10 text-center text-xs sm:text-sm text-slate-400">
+                        Aún no has reproducido canales, películas o capítulos.
                       </div>
                     ) : (
-                      (homePanel === 'FAVORITES' ? allFavoritesItems : watchHistory).map((it) => (
-                        <button
-                          key={`${it.id}-${it.playedAt || ''}`}
-                          onClick={() => handleOpenQuickItem(it)}
-                          className="px-3 py-2.5 rounded-xl bg-slate-900/90 hover:bg-cyan-500/20 text-left text-xs font-bold text-white flex items-center justify-between gap-2 border border-slate-800"
-                        >
-                          <span className="truncate">{it.title}</span>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 shrink-0">
-                            {it.type === 'LIVE' ? 'TV' : it.type === 'MOVIE' ? 'Cine' : 'Serie'}
-                          </span>
-                        </button>
-                      ))
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {watchHistory.map((it) => {
+                          const prog = resumeMap[it.id];
+                          const hasProg = Boolean(prog && prog.timeSec >= 10 && it.type !== 'LIVE');
+                          return (
+                            <button
+                              key={`${it.id}-${it.playedAt || ''}`}
+                              onClick={() => handleOpenQuickItem(it)}
+                              className="px-3 py-2.5 rounded-xl bg-slate-900/90 hover:bg-cyan-500/20 text-left text-xs font-bold text-white flex items-center justify-between gap-2 border border-slate-800"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate">{it.title}</div>
+                                {hasProg && (
+                                  <div className="text-[0.68rem] font-black text-amber-300 mt-0.5">
+                                    ▶ Reanudar {formatDuration(prog.timeSec)}
+                                  </div>
+                                )}
+                              </div>
+                              <span className="text-[0.72rem] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 shrink-0">
+                                {it.type === 'LIVE' ? 'TV' : it.type === 'MOVIE' ? 'Cine' : 'Serie'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     )}
                   </div>
                 </div>
@@ -2315,8 +2770,8 @@ function App() {
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="px-1.5 py-0.5 rounded bg-rose-600 text-[9px] font-black uppercase text-white tracking-wider">EN VIVO</span>
-                        <span className="text-[11px] text-cyan-300 font-semibold truncate">{activeItem.categoryName}</span>
+                        <span className="px-1.5 py-0.5 rounded bg-rose-600 text-[0.65rem] font-black uppercase text-white tracking-wider">EN VIVO</span>
+                        <span className="text-[0.78rem] text-cyan-300 font-semibold truncate">{activeItem.categoryName}</span>
                       </div>
                       <h3 className="text-sm font-black text-white truncate mt-1">{activeItem.title}</h3>
                     </div>
@@ -2337,7 +2792,7 @@ function App() {
                     </button>
                   </div>
 
-                  <div className="text-[10px] text-slate-400 pt-1 border-t border-slate-800/80 flex flex-wrap gap-x-3 gap-y-1">
+                  <div className="text-[0.72rem] text-slate-400 pt-1 border-t border-slate-800/80 flex flex-wrap gap-x-3 gap-y-1">
                     <span><strong className="text-cyan-300">◀ ▶</strong> Cambiar columna</span>
                     <span><strong className="text-cyan-300">OK ×2</strong> Pantalla completa</span>
                     <span><strong className="text-cyan-300">CH +/−</strong> Siguiente canal</span>
@@ -2546,13 +3001,16 @@ function App() {
                     onExitFullscreen={exitFullscreen}
                     isFavorite={activeItem ? favorites.includes(activeItem.id) : false}
                     onToggleFavorite={activeItem ? () => toggleFavorite(activeItem.id) : null}
+                    resumeTimeSec={activeItem ? (resumeMap[activeItem.id]?.timeSec || 0) : 0}
+                    onProgressSave={savePlaybackProgress}
+                    onClearProgress={clearPlaybackProgress}
                   />
                   {activeItem ? (
                     <div className="p-3 rounded-2xl bg-[#07152B]/90 border border-cyan-500/25 space-y-2.5 shadow-xl">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="px-1.5 py-0.5 rounded bg-violet-600 text-[9px] font-black uppercase text-white tracking-wider">CINE VOD</span>
-                          <span className="text-[11px] text-cyan-300 font-semibold truncate">{activeItem.categoryName}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-violet-600 text-[0.65rem] font-black uppercase text-white tracking-wider">CINE VOD</span>
+                          <span className="text-[0.78rem] text-cyan-300 font-semibold truncate">{activeItem.categoryName}</span>
                         </div>
                         <h3 className="text-sm font-black text-white truncate mt-1">{activeItem.title}</h3>
                       </div>
@@ -2605,6 +3063,12 @@ function App() {
                       }}
                       hasNextEpisode={hasNextEpisode}
                       onNextEpisode={handleNextEpisode}
+                      resumeTimeSec={activeItem ? (resumeMap[activeItem.id]?.timeSec || 0) : 0}
+                      onProgressSave={savePlaybackProgress}
+                      onClearProgress={clearPlaybackProgress}
+                      autoNextEpisode={autoNextEpisode}
+                      onToggleAutoNextEpisode={toggleAutoNextEpisode}
+                      nextEpisodeTitle={hasNextEpisode ? (seriesEpisodes[currentEpisodeIndex + 1]?.shortTitle || seriesEpisodes[currentEpisodeIndex + 1]?.title || '') : ''}
                     />
                   </div>
 
@@ -2628,6 +3092,18 @@ function App() {
                               ⛶ Agrandar
                             </button>
                           )}
+                          <button
+                            data-action="toggle-auto-next"
+                            onClick={toggleAutoNextEpisode}
+                            className={`px-2 py-1 rounded-lg border text-[0.7rem] font-bold shrink-0 transition ${
+                              autoNextEpisode
+                                ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-200'
+                                : 'bg-slate-900 border-slate-700 text-slate-300'
+                            }`}
+                            title="Reproducir siguiente episodio automáticamente al finalizar"
+                          >
+                            {autoNextEpisode ? '🔁 Auto-sig: ON' : '⏸ Auto-sig: OFF'}
+                          </button>
                           <button
                             onClick={(e) => toggleFavorite(selectedSerieInfo.id, e)}
                             className="px-2.5 py-1 rounded-lg bg-slate-900 border border-cyan-500/30 text-[0.7rem] font-bold text-white shrink-0"
@@ -2755,7 +3231,13 @@ function VideoPlayer({
   onSelectSeason = null,
   onSelectEpisode = null,
   hasNextEpisode = false,
-  onNextEpisode = null
+  onNextEpisode = null,
+  resumeTimeSec = 0,
+  onProgressSave = null,
+  onClearProgress = null,
+  autoNextEpisode = true,
+  onToggleAutoNextEpisode = null,
+  nextEpisodeTitle = ''
 }) {
   const videoRef = useRef(null);
   const hlsRef = useRef(null);
@@ -2765,6 +3247,19 @@ function VideoPlayer({
   const nativeFallbackRef = useRef(false);
   const hudTimerRef = useRef(null);
   const toastTimerRef = useRef(null);
+  const prevItemRef = useRef(null);
+  const itemRef = useRef(item);
+  itemRef.current = item;
+  const onProgressSaveRef = useRef(onProgressSave);
+  onProgressSaveRef.current = onProgressSave;
+  const latestTimeRef = useRef(0);
+  const latestDurRef = useRef(0);
+  const lastSavedSecRef = useRef(0);
+  const pendingResumeSeekRef = useRef(null);
+  const endedTriggeredForRef = useRef('');
+  const seekOffsetRef = useRef(0);
+  const effectiveDurationRef = useRef(0);
+  const triggerEpisodeEndedRef = useRef(null);
 
   const [status, setStatus] = useState('IDLE');
   const [statusNote, setStatusNote] = useState('Conectando señal...');
@@ -2792,10 +3287,13 @@ function VideoPlayer({
   const [audioMenuOpen, setAudioMenuOpen] = useState(false);
   const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
   const [endedNextPrompt, setEndedNextPrompt] = useState(false);
+  const [autoNextCountdown, setAutoNextCountdown] = useState(null);
 
   const displayTime = seekOffsetSec + localTime;
   const effectiveDuration = Math.max(serverDurationSec || 0, seekOffsetSec + (Number.isFinite(localDuration) ? localDuration : 0));
   const aspectObj = ASPECT_MODES[aspectIdx] || ASPECT_MODES[0];
+  seekOffsetRef.current = seekOffsetSec;
+  effectiveDurationRef.current = effectiveDuration;
 
   const hudLockRef = useRef(false);
   hudLockRef.current = Boolean(isPaused || liveDrawerOpen || episodesDrawerOpen || audioMenuOpen || settingsMenuOpen);
@@ -2803,8 +3301,42 @@ function VideoPlayer({
   const showToast = (msg) => {
     setSeekToast(msg);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => setSeekToast(''), 2000);
+    toastTimerRef.current = setTimeout(() => setSeekToast(''), 2200);
   };
+
+  const triggerEpisodeEnded = () => {
+    if (isLiveMode || !hasNextEpisode || !onNextEpisode) return;
+    const epKey = item?.id || '';
+    if (epKey && endedTriggeredForRef.current === epKey) return;
+    endedTriggeredForRef.current = epKey;
+    if (epKey && onClearProgress) onClearProgress(epKey, item?.seriesItemId || null);
+    setEndedNextPrompt(true);
+    setHudVisible(true);
+    if (autoNextEpisode) {
+      setAutoNextCountdown(5);
+    }
+  };
+  triggerEpisodeEndedRef.current = triggerEpisodeEnded;
+
+  useEffect(() => {
+    if (!autoNextEpisode) {
+      setAutoNextCountdown(null);
+    }
+  }, [autoNextEpisode]);
+
+  useEffect(() => {
+    if (!endedNextPrompt || autoNextCountdown === null) return;
+    if (autoNextCountdown <= 0) {
+      setAutoNextCountdown(null);
+      setEndedNextPrompt(false);
+      if (onNextEpisode) onNextEpisode();
+      return;
+    }
+    const t = setTimeout(() => {
+      setAutoNextCountdown((c) => (c !== null ? c - 1 : null));
+    }, 1000);
+    return () => clearTimeout(t);
+  }, [autoNextCountdown, endedNextPrompt]);
 
   const touchHud = () => {
     setHudVisible(true);
@@ -2855,6 +3387,9 @@ function VideoPlayer({
   }, [seriesEpisodes, selectedSeason]);
 
   const cleanup = () => {
+    if (!isLiveMode && itemRef.current && latestTimeRef.current >= 10 && onProgressSaveRef.current) {
+      onProgressSaveRef.current(itemRef.current, latestTimeRef.current, latestDurRef.current);
+    }
     if (abortRef.current) {
       try { abortRef.current.abort(); } catch (_) {}
       abortRef.current = null;
@@ -2905,17 +3440,35 @@ function VideoPlayer({
   };
 
   useEffect(() => {
+    const prev = prevItemRef.current;
+    if (prev && prev.id && prev.id !== item?.id && !isLiveMode && prev.type !== 'LIVE' && latestTimeRef.current >= 10 && onProgressSaveRef.current) {
+      onProgressSaveRef.current(prev, latestTimeRef.current, latestDurRef.current);
+    }
+    prevItemRef.current = item || null;
+
     setSelectedAudioTrack(0);
     setForceTranscode(false);
     setErrorDetail('');
-    setSeekOffsetSec(0);
+    const initSeek = (!isLiveMode && item?.type !== 'LIVE' && resumeTimeSec >= 10) ? Math.floor(resumeTimeSec) : 0;
+    pendingResumeSeekRef.current = initSeek !== seekOffsetRef.current ? initSeek : null;
+    setSeekOffsetSec(initSeek);
+    seekOffsetRef.current = initSeek;
+    latestTimeRef.current = initSeek;
+    lastSavedSecRef.current = initSeek;
+    latestDurRef.current = 0;
     setLocalTime(0);
     setLocalDuration(0);
     setServerDurationSec(0);
     setPlaybackRate(1);
     setIsPaused(false);
     setEndedNextPrompt(false);
+    setAutoNextCountdown(null);
+    endedTriggeredForRef.current = '';
     nativeFallbackRef.current = false;
+
+    if (initSeek > 0 && item?.streamUrl) {
+      showToast(`⏩ Reanudando en ${formatDuration(initSeek)}`);
+    }
 
     if (item?.categoryId) {
       setLiveDrawerCat(String(item.categoryId));
@@ -2939,6 +3492,10 @@ function VideoPlayer({
   }, [item, useFhdCompat]);
 
   useEffect(() => {
+    if (pendingResumeSeekRef.current !== null && seekOffsetSec !== pendingResumeSeekRef.current) {
+      return;
+    }
+    pendingResumeSeekRef.current = null;
     cleanup();
     const video = videoRef.current;
     if (!activeStreamUrl || !video) {
@@ -3029,6 +3586,15 @@ function VideoPlayer({
             }
           });
 
+          hls.on(window.Hls.Events.BUFFER_EOS, () => {
+            if (controller.signal.aborted || isLive) return;
+            const absT = seekOffsetRef.current + (video.currentTime || 0);
+            const absD = effectiveDurationRef.current || 0;
+            if (absT > 15 && (video.ended || (absD > 0 && absT >= absD - 5))) {
+              if (triggerEpisodeEndedRef.current) triggerEpisodeEndedRef.current();
+            }
+          });
+
           hls.on(window.Hls.Events.ERROR, (_, errData) => {
             if (controller.signal.aborted || !errData || !errData.fatal) return;
 
@@ -3094,7 +3660,13 @@ function VideoPlayer({
       setIsPaused(false);
       setEndedNextPrompt(false);
     };
-    const handlePause = () => setIsPaused(true);
+    const handlePause = () => {
+      setIsPaused(true);
+      if (!isLiveMode && itemRef.current && latestTimeRef.current >= 10 && onProgressSaveRef.current) {
+        onProgressSaveRef.current(itemRef.current, latestTimeRef.current, latestDurRef.current);
+        lastSavedSecRef.current = latestTimeRef.current;
+      }
+    };
     const handleLoadedData = () => {
       try { video.style.visibility = 'visible'; } catch (_) {}
       if (video.readyState >= 2) setStatus('PLAYING');
@@ -3103,19 +3675,29 @@ function VideoPlayer({
       }
     };
     const handleTimeUpdate = () => {
-      setLocalTime(video.currentTime || 0);
+      const curLocal = video.currentTime || 0;
+      setLocalTime(curLocal);
       if (Number.isFinite(video.duration) && video.duration > 0) {
         setLocalDuration(video.duration);
       }
-      if (video.currentTime > 0 || video.readyState >= 2) {
+      if (curLocal > 0 || video.readyState >= 2) {
         setStatus((prev) => (prev === 'LOADING' ? 'PLAYING' : prev));
+      }
+      const absTime = seekOffsetRef.current + curLocal;
+      const absDur = Math.max(effectiveDurationRef.current || 0, seekOffsetRef.current + (Number.isFinite(video.duration) ? video.duration : 0));
+      latestTimeRef.current = absTime;
+      latestDurRef.current = absDur;
+      if (!isLiveMode && itemRef.current && absTime >= 10 && Math.abs(absTime - lastSavedSecRef.current) >= 5) {
+        lastSavedSecRef.current = absTime;
+        if (onProgressSaveRef.current) {
+          onProgressSaveRef.current(itemRef.current, absTime, absDur);
+        }
       }
     };
     const handleEnded = () => {
       setIsPaused(true);
-      if (!isLiveMode && hasNextEpisode && onNextEpisode && (seekOffsetSec + (video.currentTime || 0)) > 20) {
-        setEndedNextPrompt(true);
-        setHudVisible(true);
+      if (!isLiveMode && hasNextEpisode && onNextEpisode && (seekOffsetRef.current + (video.currentTime || 0)) > 15) {
+        if (triggerEpisodeEndedRef.current) triggerEpisodeEndedRef.current();
       }
     };
     const handleError = () => {
@@ -3292,6 +3874,14 @@ function VideoPlayer({
             focusElementSmooth(liveBtns.find((b) => b.getAttribute('data-action') === 'toggle-live-drawer') || liveBtns[0]);
           }
         } else {
+          if (endedNextPrompt) {
+            const endedBtns = getFsSubzoneFocusables(fsOverlay, 'fs-ended-prompt');
+            const curSub = active && active.closest ? active.closest('[data-fs-subzone]')?.getAttribute('data-fs-subzone') : null;
+            if (endedBtns.length > 0 && curSub !== 'fs-ended-prompt') {
+              focusElementSmooth(endedBtns.find((b) => b.getAttribute('data-action') === 'play-next-now') || endedBtns[0]);
+              return;
+            }
+          }
           const curSub = active && active.closest ? active.closest('[data-fs-subzone]')?.getAttribute('data-fs-subzone') : null;
           const inVodHud = curSub === 'fs-vod-top' || curSub === 'fs-ended-prompt' || curSub === 'fs-vod-row1' || curSub === 'fs-vod-row2';
           if (!inVodHud) {
@@ -3310,7 +3900,7 @@ function VideoPlayer({
       }
     }, 60);
     return () => clearTimeout(t);
-  }, [isFullscreen, isLiveMode, hudVisible, liveDrawerOpen, episodesDrawerOpen, audioMenuOpen, settingsMenuOpen]);
+  }, [isFullscreen, isLiveMode, hudVisible, liveDrawerOpen, episodesDrawerOpen, audioMenuOpen, settingsMenuOpen, endedNextPrompt]);
 
   useEffect(() => {
     if (!isFullscreen) return;
@@ -3441,7 +4031,7 @@ function VideoPlayer({
             <div className="absolute inset-0 bg-black/90 flex flex-col items-center justify-center p-4 text-center space-y-2 z-30">
               <p className="text-amber-400 font-bold text-xs sm:text-sm">Señal temporalmente no disponible</p>
               {errorDetail && (
-                <p className="text-[10px] text-slate-400 font-mono max-w-xs truncate">{errorDetail}</p>
+                <p className="text-[0.72rem] text-slate-400 font-mono max-w-xs truncate">{errorDetail}</p>
               )}
               <div className="flex items-center gap-2 pt-1">
                 <button
@@ -3511,7 +4101,7 @@ function VideoPlayer({
                           }`}
                         >
                           <span className="truncate">{special.label}</span>
-                          <span className="text-[11px] font-mono shrink-0">{special.count}</span>
+                          <span className="text-[0.78rem] font-mono shrink-0">{special.count}</span>
                         </button>
                       ))}
                       {liveCategories.map((cat) => {
@@ -3534,7 +4124,7 @@ function VideoPlayer({
                             }`}
                           >
                             <span className="truncate">{cat.category_name}</span>
-                            <span className="text-[11px] font-mono shrink-0">{liveCategoryCounts[cid] || 0}</span>
+                            <span className="text-[0.78rem] font-mono shrink-0">{liveCategoryCounts[cid] || 0}</span>
                           </button>
                         );
                       })}
@@ -3543,7 +4133,7 @@ function VideoPlayer({
 
                   {/* SUBCOLUMNA CANALES */}
                   <div data-zone="fs-live-channels" className="w-[56%] h-full flex flex-col bg-black/25">
-                    <div className="px-3 py-2.5 border-b border-white/15 flex items-center justify-between text-[11px] font-bold text-cyan-300 shrink-0">
+                    <div className="px-3 py-2.5 border-b border-white/15 flex items-center justify-between text-[0.78rem] font-bold text-cyan-300 shrink-0">
                       <span>{liveDrawerChannels.length} canales</span>
                       <button
                         data-role="close-btn"
@@ -3577,12 +4167,12 @@ function VideoPlayer({
                               {ch.logo ? (
                                 <img src={ch.logo} alt="" className="w-full h-full object-contain" loading="lazy" onError={e => { e.target.style.display = 'none'; }} />
                               ) : (
-                                <span className="text-[9px] font-black text-cyan-400">TV</span>
+                                <span className="text-[0.65rem] font-black text-cyan-400">TV</span>
                               )}
                             </div>
                             <div className="min-w-0 flex-1">
                               <div className="text-xs font-bold truncate">{ch.title}</div>
-                              <div className={`text-[10px] truncate ${isCurrent ? 'text-slate-900/80 font-semibold' : 'text-slate-400'}`}>
+                              <div className={`text-[0.72rem] truncate ${isCurrent ? 'text-slate-900/80 font-semibold' : 'text-slate-400'}`}>
                                 {isCurrent ? '▶ Viendo ahora · Clic para ocultar lista' : ch.categoryName}
                               </div>
                             </div>
@@ -3607,8 +4197,8 @@ function VideoPlayer({
                     </button>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="px-1.5 py-0.5 rounded bg-rose-600 text-[9px] font-black text-white">EN VIVO</span>
-                        <span className="text-[11px] text-cyan-300 truncate">{item?.categoryName}</span>
+                        <span className="px-1.5 py-0.5 rounded bg-rose-600 text-[0.65rem] font-black text-white">EN VIVO</span>
+                        <span className="text-[0.78rem] text-cyan-300 truncate">{item?.categoryName}</span>
                       </div>
                       <div className="text-sm font-black text-white truncate">{item?.title}</div>
                     </div>
@@ -3767,7 +4357,7 @@ function VideoPlayer({
                     <button onClick={() => setSettingsMenuOpen(false)} className="text-slate-300 hover:text-white">✕</button>
                   </div>
                   <div className="space-y-1.5">
-                    <div className="text-[11px] font-bold text-slate-300">Velocidad de reproducción</div>
+                    <div className="text-[0.78rem] font-bold text-slate-300">Velocidad de reproducción</div>
                     <div className="flex flex-wrap gap-1.5">
                       {PLAYBACK_RATES.map((r) => (
                         <button
@@ -3784,7 +4374,7 @@ function VideoPlayer({
                     </div>
                   </div>
                   <div className="space-y-1.5">
-                    <div className="text-[11px] font-bold text-slate-300">Relación de aspecto</div>
+                    <div className="text-[0.78rem] font-bold text-slate-300">Relación de aspecto</div>
                     <div className="flex flex-wrap gap-1.5">
                       {ASPECT_MODES.map((m, idx) => (
                         <button
@@ -3809,7 +4399,7 @@ function VideoPlayer({
                   <div data-fs-subzone="fs-ep-header" className="flex items-center justify-between gap-2 pb-2 border-b border-white/15 shrink-0">
                     <div className="min-w-0">
                       <div className="text-sm font-black text-white truncate">{seriesInfo?.title || 'Episodios'}</div>
-                      <div className="text-[11px] text-cyan-300 font-semibold">
+                      <div className="text-[0.78rem] text-cyan-300 font-semibold">
                         Temporada {selectedSeason} · {fsSeasonEpisodes.length} capítulos
                       </div>
                     </div>
@@ -3865,7 +4455,7 @@ function VideoPlayer({
                           }`}
                         >
                           <span className="truncate">▶ {ep.shortTitle || ep.title}</span>
-                          <span className="text-[10px] shrink-0 opacity-85">T{ep.seasonNum}</span>
+                          <span className="text-[0.72rem] shrink-0 opacity-85">T{ep.seasonNum}</span>
                         </button>
                       );
                     })}
@@ -3873,16 +4463,45 @@ function VideoPlayer({
                 </div>
               )}
 
-              {/* AVISO AL TERMINAR CAPÍTULO */}
+              {/* AVISO AL TERMINAR CAPÍTULO (CON CUENTA REGRESIVA AUTOMÁTICA) */}
               {endedNextPrompt && hasNextEpisode && onNextEpisode && (
-                <div data-fs-subzone="fs-ended-prompt" className="absolute bottom-36 right-6 z-40 rounded-2xl bg-[#07152B]/95 border border-cyan-400/50 p-3 shadow-2xl flex items-center gap-3">
-                  <span className="text-xs font-bold text-white">Capítulo finalizado</span>
-                  <button
-                    onClick={() => { setEndedNextPrompt(false); onNextEpisode(); }}
-                    className="px-3.5 py-1.5 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-black text-xs"
-                  >
-                    ⏭ Reproducir siguiente episodio
-                  </button>
+                <div
+                  data-fs-subzone="fs-ended-prompt"
+                  className="absolute bottom-36 right-6 z-40 rounded-2xl bg-[#07152B]/95 border border-cyan-400/60 p-3.5 shadow-2xl flex flex-col sm:flex-row items-start sm:items-center gap-3 max-w-md"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs sm:text-sm font-black text-white">
+                      {autoNextCountdown !== null
+                        ? `⏭ Siguiente episodio en ${autoNextCountdown}s...`
+                        : 'Capítulo finalizado'}
+                    </div>
+                    {nextEpisodeTitle && (
+                      <div className="text-[0.72rem] text-cyan-300 font-semibold truncate mt-0.5">{nextEpisodeTitle}</div>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      data-action="play-next-now"
+                      onClick={() => {
+                        setAutoNextCountdown(null);
+                        setEndedNextPrompt(false);
+                        onNextEpisode();
+                      }}
+                      className="px-3.5 py-1.5 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-black text-xs"
+                    >
+                      ⏭ Reproducir ahora
+                    </button>
+                    <button
+                      data-action="cancel-auto-next"
+                      onClick={() => {
+                        setAutoNextCountdown(null);
+                        setEndedNextPrompt(false);
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white font-bold text-xs"
+                    >
+                      ✕ Cancelar
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -4002,6 +4621,35 @@ function VideoPlayer({
                         <span>⏭</span> Siguiente episodio
                       </button>
                     )}
+                    {seriesEpisodes.length > 0 && onToggleAutoNextEpisode && (
+                      <button
+                        data-action="toggle-auto-next"
+                        onClick={() => {
+                          touchHud();
+                          onToggleAutoNextEpisode();
+                          showToast(!autoNextEpisode ? '🔁 Auto-siguiente ACTIVADO' : '⏸ Auto-siguiente DESACTIVADO');
+                        }}
+                        className={`px-3 py-1.5 rounded-xl font-bold flex items-center gap-1.5 border ${
+                          autoNextEpisode
+                            ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-200'
+                            : 'bg-white/10 border-white/15 text-slate-200'
+                        }`}
+                      >
+                        <span>{autoNextEpisode ? '🔁' : '⏸'}</span> Auto-siguiente: {autoNextEpisode ? 'ON' : 'OFF'}
+                      </button>
+                    )}
+                    <button
+                      data-action="restart-vod"
+                      onClick={() => {
+                        touchHud();
+                        if (onClearProgress && item?.id) onClearProgress(item.id, item?.seriesItemId || null);
+                        seekTo(0);
+                        showToast('↺ Desde el inicio');
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold flex items-center gap-1.5"
+                    >
+                      <span>↺</span> Inicio
+                    </button>
                     {onToggleFavorite && (
                       <button
                         onClick={onToggleFavorite}
@@ -4018,10 +4666,40 @@ function VideoPlayer({
         </div>
       </div>
 
+      {/* BARRA DE AUTO-SIGUIENTE EN MINIPANTALLA (SERIES NO-FULLSCREEN) */}
+      {!isFullscreen && !isLiveMode && endedNextPrompt && hasNextEpisode && onNextEpisode && (
+        <div className="rounded-xl bg-[#07152B]/95 border border-cyan-400/50 px-3 py-1.5 flex items-center justify-between gap-2 shadow-lg">
+          <span className="text-[0.75rem] font-black text-white truncate">
+            {autoNextCountdown !== null ? `⏭ Siguiente episodio en ${autoNextCountdown}s...` : 'Capítulo finalizado'}
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              onClick={() => {
+                setAutoNextCountdown(null);
+                setEndedNextPrompt(false);
+                onNextEpisode();
+              }}
+              className="px-2.5 py-1 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 font-black text-[0.72rem]"
+            >
+              ⏭ Siguiente ahora
+            </button>
+            <button
+              onClick={() => {
+                setAutoNextCountdown(null);
+                setEndedNextPrompt(false);
+              }}
+              className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold text-[0.72rem]"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* SELECTOR DE PISTA DE AUDIO EN MINIPANTALLA (MODO NO-FULLSCREEN) */}
       {!isFullscreen && !isLiveMode && item && (audioTracks.length > 1 || /dual/i.test(item.title || '')) && (
         <div className={`rounded-xl bg-[#07152B]/90 border border-cyan-500/30 flex flex-wrap items-center justify-between ${compact ? 'px-2.5 py-1 gap-1.5' : 'px-3 py-2 gap-2'}`}>
-          <span className={`${compact ? 'text-[10px]' : 'text-[11px]'} font-black text-cyan-300 flex items-center gap-1`}>
+          <span className={`${compact ? 'text-[0.72rem]' : 'text-[0.78rem]'} font-black text-cyan-300 flex items-center gap-1`}>
             🔊 Idioma / Audio:
           </span>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -4035,7 +4713,7 @@ function VideoPlayer({
               <button
                 key={tr.index}
                 onClick={() => handleSelectAudioTrack(tr.index)}
-                className={`rounded-lg font-bold transition ${compact ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-1 text-[11px]'} ${
+                className={`rounded-lg font-bold transition ${compact ? 'px-2 py-0.5 text-[0.72rem]' : 'px-2.5 py-1 text-[0.78rem]'} ${
                   selectedAudioTrack === tr.index
                     ? 'bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black shadow'
                     : 'bg-slate-900 text-slate-300 hover:bg-cyan-500/20'

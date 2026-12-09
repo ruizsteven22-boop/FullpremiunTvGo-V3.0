@@ -976,7 +976,7 @@ function App() {
     else enterFullscreen();
   };
 
-  const APP_VERSION = '6.9';
+  const APP_VERSION = '6.10';
   const connectingRef = useRef(false);
 
   const fetchJsonViaProxy = async (actionUrl, retries = 2) => {
@@ -3853,8 +3853,17 @@ function VideoPlayer({
   const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
   const [endedNextPrompt, setEndedNextPrompt] = useState(false);
   const [autoNextCountdown, setAutoNextCountdown] = useState(null);
+  const [pendingSeekSec, setPendingSeekSec] = useState(null);
+  const pendingSeekRef = useRef(null);
+  const seekDebounceTimerRef = useRef(null);
 
-  const displayTime = seekOffsetSec + localTime;
+  useEffect(() => {
+    return () => {
+      if (seekDebounceTimerRef.current) clearTimeout(seekDebounceTimerRef.current);
+    };
+  }, []);
+
+  const displayTime = pendingSeekSec !== null ? pendingSeekSec : (seekOffsetSec + localTime);
   const effectiveDuration = Math.max(serverDurationSec || 0, seekOffsetSec + (Number.isFinite(localDuration) ? localDuration : 0));
   const aspectObj = ASPECT_MODES[aspectIdx] || ASPECT_MODES[0];
   seekOffsetRef.current = seekOffsetSec;
@@ -4032,6 +4041,12 @@ function VideoPlayer({
     setIsPaused(false);
     setEndedNextPrompt(false);
     setAutoNextCountdown(null);
+    if (seekDebounceTimerRef.current) {
+      clearTimeout(seekDebounceTimerRef.current);
+      seekDebounceTimerRef.current = null;
+    }
+    pendingSeekRef.current = null;
+    setPendingSeekSec(null);
     endedTriggeredForRef.current = '';
     nativeFallbackRef.current = false;
 
@@ -4139,17 +4154,37 @@ function VideoPlayer({
         if (window.Hls && window.Hls.isSupported()) {
           let netRetries = 0;
           let mediaRetries = 0;
-          const hls = new window.Hls({
-            enableWorker: false,
-            lowLatencyMode: false,
-            maxBufferLength: 10,
-            maxMaxBufferLength: 16,
-            maxBufferSize: 15 * 1000 * 1000,
-            backBufferLength: 6,
-            ...(isLive
-              ? { liveSyncDurationCount: 2, liveMaxLatencyDurationCount: 8, startPosition: -1 }
-              : { liveSyncDurationCount: 3, liveMaxLatencyDurationCount: Infinity, maxLiveSyncPlaybackRate: 1, startPosition: 0 })
-          });
+          const hlsConfig = isLive
+            ? {
+                enableWorker: false,
+                lowLatencyMode: false,
+                maxBufferLength: 10,
+                maxMaxBufferLength: 16,
+                maxBufferSize: 15 * 1000 * 1000,
+                backBufferLength: 6,
+                liveSyncDurationCount: 2,
+                liveMaxLatencyDurationCount: 8,
+                startPosition: -1
+              }
+            : {
+                enableWorker: false,
+                lowLatencyMode: false,
+                maxBufferLength: 30,
+                maxMaxBufferLength: 60,
+                maxBufferSize: 45 * 1000 * 1000,
+                backBufferLength: 45,
+                maxBufferHole: 0.8,
+                nudgeOffset: 0.2,
+                nudgeMaxRetry: 6,
+                manifestLoadingTimeOut: 12000,
+                fragLoadingTimeOut: 15000,
+                fragLoadingMaxRetry: 4,
+                liveSyncDurationCount: 3,
+                liveMaxLatencyDurationCount: Infinity,
+                maxLiveSyncPlaybackRate: 1,
+                startPosition: 0
+              };
+          const hls = new window.Hls(hlsConfig);
 
           hlsRef.current = hls;
           hls.loadSource(fullPlaylistUrl);
@@ -4334,38 +4369,64 @@ function VideoPlayer({
     }
   };
 
-  const seekTo = (targetAbsoluteSec) => {
+  const seekTo = (targetAbsoluteSec, immediate = false) => {
     const v = videoRef.current;
     if (!v || isLiveMode) return;
     touchHud();
     const maxBound = effectiveDuration > 0 ? Math.max(0, effectiveDuration - 2) : Math.max(0, targetAbsoluteSec);
     const clamped = Math.max(0, Math.min(Math.floor(targetAbsoluteSec), maxBound || Math.floor(targetAbsoluteSec)));
-    const localTarget = clamped - seekOffsetSec;
+    const localTarget = clamped - seekOffsetRef.current;
 
-    let handledInBuffer = false;
-    try {
-      if (v.seekable && v.seekable.length > 0 && localTarget >= 0) {
-        for (let i = 0; i < v.seekable.length; i++) {
-          if (localTarget >= v.seekable.start(i) && localTarget <= v.seekable.end(i) - 0.5) {
-            v.currentTime = localTarget;
-            setLocalTime(localTarget);
-            handledInBuffer = true;
-            break;
+    if (pendingSeekRef.current === null) {
+      let handledInBuffer = false;
+      try {
+        if (v.seekable && v.seekable.length > 0 && localTarget >= 0) {
+          for (let i = 0; i < v.seekable.length; i++) {
+            if (localTarget >= v.seekable.start(i) && localTarget <= v.seekable.end(i) - 0.4) {
+              v.currentTime = localTarget;
+              setLocalTime(localTarget);
+              latestTimeRef.current = clamped;
+              handledInBuffer = true;
+              break;
+            }
           }
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
+      if (handledInBuffer) return;
+    }
 
-    if (!handledInBuffer) {
+    pendingSeekRef.current = clamped;
+    setPendingSeekSec(clamped);
+    if (seekDebounceTimerRef.current) {
+      clearTimeout(seekDebounceTimerRef.current);
+      seekDebounceTimerRef.current = null;
+    }
+
+    const commitSeek = () => {
+      const finalTarget = pendingSeekRef.current;
+      pendingSeekRef.current = null;
+      setPendingSeekSec(null);
+      seekDebounceTimerRef.current = null;
+      if (finalTarget === null || finalTarget === undefined) return;
+      latestTimeRef.current = finalTarget;
+      lastSavedSecRef.current = finalTarget;
       setLocalTime(0);
-      setSeekOffsetSec(clamped);
+      setSeekOffsetSec(finalTarget);
+    };
+
+    if (immediate) {
+      commitSeek();
+    } else {
+      seekDebounceTimerRef.current = setTimeout(commitSeek, 420);
     }
   };
 
   const seekBy = (deltaSec) => {
-    const nextSec = Math.max(0, displayTime + deltaSec);
-    showToast(deltaSec > 0 ? `⏩ +${deltaSec}s` : `⏪ ${deltaSec}s`);
-    seekTo(nextSec);
+    const curLocal = videoRef.current ? (videoRef.current.currentTime || 0) : localTime;
+    const base = pendingSeekRef.current !== null ? pendingSeekRef.current : (seekOffsetRef.current + curLocal);
+    const nextSec = Math.max(0, base + deltaSec);
+    showToast(`${deltaSec > 0 ? '⏩' : '⏪'} ${formatDuration(nextSec)} (${deltaSec > 0 ? '+' : ''}${deltaSec}s)`);
+    seekTo(nextSec, false);
   };
 
   const cycleAspect = () => {
@@ -5120,12 +5181,20 @@ function VideoPlayer({
                       {isPaused ? '▶' : '⏸'}
                     </button>
                     <button
+                      onClick={() => seekBy(-30)}
+                      data-action="seek-back-30"
+                      className="px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white font-extrabold text-xs shrink-0"
+                      title="Retroceder 30 segundos"
+                    >
+                      ⏪ -30s
+                    </button>
+                    <button
                       onClick={() => seekBy(-10)}
                       data-action="seek-back"
                       className="px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white font-extrabold text-xs shrink-0"
                       title="Retroceder 10 segundos"
                     >
-                      ⏪ -10s
+                      -10s
                     </button>
                     <button
                       onClick={() => seekBy(10)}
@@ -5133,7 +5202,15 @@ function VideoPlayer({
                       className="px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white font-extrabold text-xs shrink-0"
                       title="Adelantar 10 segundos"
                     >
-                      +10s ⏩
+                      +10s
+                    </button>
+                    <button
+                      onClick={() => seekBy(30)}
+                      data-action="seek-fwd-30"
+                      className="px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white font-extrabold text-xs shrink-0"
+                      title="Adelantar 30 segundos"
+                    >
+                      +30s ⏩
                     </button>
 
                     <span className="text-xs font-mono font-bold text-white w-14 text-right shrink-0">
@@ -5244,7 +5321,7 @@ function VideoPlayer({
                       onClick={() => {
                         touchHud();
                         if (onClearProgress && item?.id) onClearProgress(item.id, item?.seriesItemId || null);
-                        seekTo(0);
+                        seekTo(0, true);
                         showToast('↺ Desde el inicio');
                       }}
                       className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold flex items-center gap-1.5"

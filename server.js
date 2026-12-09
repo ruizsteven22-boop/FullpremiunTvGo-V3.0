@@ -11,7 +11,7 @@ const { spawn } = require('child_process');
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 
-const SERVER_APP_VERSION = '6.9';
+const SERVER_APP_VERSION = '6.10';
 
 let ffmpegPath = null;
 try {
@@ -2616,15 +2616,21 @@ app.get('/api/hls/start', (req, res) => {
   }
 
   const buildHlsArgs = (transcodeVideo, disableAudio, useSeekUrl = false) => {
-    const args = ['-hide_banner', '-threads', '2', '-fflags', '+genpts+discardcorrupt'];
+    const args = ['-hide_banner', '-threads', '2', '-fflags', useSeekUrl ? '+genpts+discardcorrupt+fastseek' : '+genpts+discardcorrupt'];
     if (useSeekUrl) {
       args.push(
         '-user_agent', 'VLC/3.0.20 LibVLC/3.0.20',
-        '-probesize', '250000',
-        '-analyzeduration', '200000',
-        '-ss', String(startSec),
-        '-i', targetUrl
+        '-reconnect', '1',
+        '-reconnect_streamed', '1',
+        '-reconnect_delay_max', '2',
+        '-seekable', '1',
+        '-probesize', '200000',
+        '-analyzeduration', '180000'
       );
+      if (!transcodeVideo) {
+        args.push('-noaccurate_seek');
+      }
+      args.push('-ss', String(startSec), '-i', targetUrl);
     } else {
       args.push(
         '-probesize', probeSize,
@@ -2665,10 +2671,13 @@ app.get('/api/hls/start', (req, res) => {
 
     args.push(
       '-avoid_negative_ts', 'make_zero',
+      '-max_muxing_queue_size', '1024',
+      '-muxdelay', '0',
+      '-muxpreload', '0',
       '-f', 'hls',
       '-hls_time', '2',
-      '-hls_list_size', isLiveTarget ? '12' : '25',
-      '-hls_delete_threshold', isLiveTarget ? '12' : '15',
+      '-hls_list_size', isLiveTarget ? '12' : '45',
+      '-hls_delete_threshold', isLiveTarget ? '12' : '25',
       '-hls_flags', 'delete_segments+omit_endlist+temp_file',
       '-hls_segment_filename', segPattern,
       m3u8Path
@@ -2726,20 +2735,20 @@ app.get('/api/hls/start', (req, res) => {
     const ahead = sess.latestWrittenSeg - sess.lastRequestedSeg;
     if (sess.isSeekMode) {
       if (process.platform !== 'win32' && sess.proc && !sess.proc.killed) {
-        if (ahead >= 12 && !sess.pausedByPacing) {
+        if (ahead >= 22 && !sess.pausedByPacing) {
           sess.pausedByPacing = true;
           try { sess.proc.kill('SIGSTOP'); } catch (_) {}
-        } else if (ahead < 8 && sess.pausedByPacing) {
+        } else if (ahead < 14 && sess.pausedByPacing) {
           sess.pausedByPacing = false;
           try { sess.proc.kill('SIGCONT'); } catch (_) {}
         }
       }
       return;
     }
-    if (ahead >= 8) {
+    if (ahead >= 18) {
       sess.pausedByPacing = true;
       if (sess.uRes) sess.uRes.pause();
-    } else {
+    } else if (ahead < 12) {
       sess.bytesInWindow = 0;
       sess.pausedByPacing = false;
       if (sess.uRes && !sess.stdinBackpressure) {
@@ -2770,7 +2779,7 @@ app.get('/api/hls/start', (req, res) => {
       const initialChunks = [];
       let initialBytes = 0;
       const MAX_INITIAL_BYTES = 4 * 1024 * 1024;
-      const VOD_BURST_BYTES = 1500000;
+      const VOD_BURST_BYTES = 4 * 1024 * 1024;
       let currentTranscode = initialTranscodeVideo;
       let currentNoAudio = initialDisableAudio;
 
@@ -2823,7 +2832,7 @@ app.get('/api/hls/start', (req, res) => {
 
         const maxIdx = getMaxSegmentIndexInDir(dir);
         if (maxIdx >= 0) sess.latestWrittenSeg = maxIdx;
-        if ((sess.latestWrittenSeg - sess.lastRequestedSeg) >= 8) {
+        if ((sess.latestWrittenSeg - sess.lastRequestedSeg) >= 18) {
           sess.pausedByPacing = true;
           upstreamRes.pause();
         } else {
@@ -2998,7 +3007,7 @@ app.get('/api/hls/start', (req, res) => {
           initialChunks.length = 0;
           finishSuccess();
         }
-      }, 150);
+      }, 60);
 
       timeoutTimer = setTimeout(() => {
         if (!responded) {
@@ -3059,12 +3068,30 @@ app.get('/api/hls/start', (req, res) => {
   launchSeekProc(initialTranscodeVideo);
   startVodPacing();
 
+  if (!initialTranscodeVideo) {
+    sess.gopTimer = setTimeout(() => {
+      if (sess.cleaned || responded || seekRetried) return;
+      if (!listReadyHlsSegments(dir, m3u8Path)) {
+        seekRetried = true;
+        if (sess.proc && !sess.proc.killed) {
+          try { sess.proc.kill('SIGKILL'); } catch (_) {}
+        }
+        try {
+          for (const f of fs.readdirSync(dir)) {
+            fs.rmSync(path.join(dir, f), { force: true });
+          }
+        } catch (_) {}
+        launchSeekProc(true);
+      }
+    }, 3200);
+  }
+
   pollTimer = setInterval(() => {
     if (sess.cleaned || responded) return;
     if (listReadyHlsSegments(dir, m3u8Path)) {
       finishSuccess();
     }
-  }, 150);
+  }, 60);
 
   timeoutTimer = setTimeout(() => {
     if (!responded) {
@@ -3109,7 +3136,7 @@ app.get('/api/hls/:sessionId/:file', (req, res) => {
     const segNum = parseInt(file.replace(/\D+/g, ''), 10);
     if (!Number.isNaN(segNum) && segNum > sess.lastRequestedSeg) {
       sess.lastRequestedSeg = segNum;
-      if (!sess.isLive && (sess.latestWrittenSeg - sess.lastRequestedSeg < 8)) {
+      if (!sess.isLive && (sess.latestWrittenSeg - sess.lastRequestedSeg < 14)) {
         sess.bytesInWindow = 0;
         if (sess.isSeekMode && sess.pausedByPacing) {
           sess.pausedByPacing = false;

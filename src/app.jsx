@@ -17,6 +17,63 @@ function getOrCreateDeviceId() {
   return id;
 }
 
+const ADULT_REGEX = /\b(xxx|adult|adulto|adultos|porno|porn|erotic|erotico|eróticos|hentai|onlyfans|playboy|brazzers|venus|sex|hot\s*tv)\b|(\+18|18\+)/i;
+
+function isAdultText(str) {
+  return Boolean(str && ADULT_REGEX.test(String(str)));
+}
+
+function decodeBase64Utf8(str) {
+  if (!str) return '';
+  const clean = String(str).trim();
+  try {
+    const bin = atob(clean);
+    let pct = '';
+    for (let i = 0; i < bin.length; i++) {
+      pct += '%' + ('00' + bin.charCodeAt(i).toString(16)).slice(-2);
+    }
+    return decodeURIComponent(pct);
+  } catch (_) {
+    try { return atob(clean); } catch (__) { return clean; }
+  }
+}
+
+function formatEpgClock(ms) {
+  if (!ms || !Number.isFinite(ms)) return '';
+  try {
+    return new Date(ms).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' });
+  } catch (_) {
+    return '';
+  }
+}
+
+function inferAudioPref(track, idx) {
+  if (track) {
+    const lang = String(track.lang || '').toLowerCase();
+    const label = String(track.label || '').toLowerCase();
+    if (/^(spa|es|lat)/.test(lang) || /esp|lat|spa|cast/.test(label)) return 'es';
+    if (/^(eng|en)/.test(lang) || /eng|ing|orig/.test(label)) return 'en';
+  }
+  if (idx === 0) return 'es';
+  if (idx === 1) return 'en';
+  return `track:${idx}`;
+}
+
+function matchPreferredAudioTrack(tracks, pref) {
+  if (!Array.isArray(tracks) || tracks.length === 0 || !pref || pref === 'auto') return -1;
+  if (/^track:\d+$/.test(pref)) {
+    const wanted = parseInt(pref.split(':')[1], 10);
+    const hit = tracks.find((t) => t.index === wanted && !t.broken);
+    return hit ? hit.index : -1;
+  }
+  const rx = pref === 'es' ? /^(spa|es|lat)|esp|lat|spa|cast/i : /^(eng|en)|eng|ing|orig/i;
+  const hit = tracks.find((t) => !t.broken && (rx.test(String(t.lang || '')) || rx.test(String(t.label || ''))));
+  if (hit) return hit.index;
+  if (pref === 'en' && tracks[1] && !tracks[1].broken) return tracks[1].index;
+  if (pref === 'es' && tracks[0] && !tracks[0].broken) return tracks[0].index;
+  return -1;
+}
+
 function getZoneFocusables(zoneName) {
   const zone = document.querySelector(`[data-zone="${zoneName}"]`);
   if (!zone) return [];
@@ -250,6 +307,33 @@ function moveDpadFocus(direction) {
       if (idx === -1) return focusElementSmooth(errBtns[0]);
       if ((direction === 37 || direction === 38) && idx > 0) return focusElementSmooth(errBtns[idx - 1]);
       if ((direction === 39 || direction === 40) && idx < errBtns.length - 1) return focusElementSmooth(errBtns[idx + 1]);
+    }
+    return true;
+  }
+
+  // Modal PIN Parental: atrapar foco D-Pad dentro del modal
+  const pinModalEl = document.querySelector('[data-zone="pin-modal"]');
+  if (pinModalEl) {
+    const keypadBtns = getSubzoneFocusables('pin-keypad');
+    if (keypadBtns.length > 0) {
+      const idx = keypadBtns.indexOf(active);
+      if (idx === -1) return focusElementSmooth(keypadBtns[0]);
+      if (direction === 37 && idx > 0) return focusElementSmooth(keypadBtns[idx - 1]);
+      if (direction === 39 && idx < keypadBtns.length - 1) return focusElementSmooth(keypadBtns[idx + 1]);
+      if (direction === 38) {
+        return focusElementSmooth(keypadBtns[idx - 3 >= 0 ? idx - 3 : idx]);
+      }
+      if (direction === 40) {
+        return focusElementSmooth(keypadBtns[idx + 3 < keypadBtns.length ? idx + 3 : idx]);
+      }
+      return true;
+    }
+    const setBtns = getSubzoneFocusables('pin-settings');
+    if (setBtns.length > 0) {
+      const idx = setBtns.indexOf(active);
+      if (idx === -1) return focusElementSmooth(setBtns[0]);
+      if ((direction === 38 || direction === 37) && idx > 0) return focusElementSmooth(setBtns[idx - 1]);
+      if ((direction === 40 || direction === 39) && idx < setBtns.length - 1) return focusElementSmooth(setBtns[idx + 1]);
     }
     return true;
   }
@@ -732,6 +816,40 @@ function App() {
     }
   });
   const [homePanelTab, setHomePanelTab] = useState('ALL');
+  const [parentalEnabled, setParentalEnabled] = useState(() => {
+    try { return localStorage.getItem('tvgo_parental_enabled') !== 'false'; } catch (_) { return true; }
+  });
+  const [parentalPin, setParentalPin] = useState(() => {
+    try {
+      const p = localStorage.getItem('tvgo_parental_pin') || '0000';
+      return /^\d{4}$/.test(p) ? p : '0000';
+    } catch (_) { return '0000'; }
+  });
+  const [parentalUnlocked, setParentalUnlocked] = useState(false);
+  const [pinModal, setPinModal] = useState(null);
+  const pendingAdultActionRef = useRef(null);
+  const [preferredAudio, setPreferredAudio] = useState(() => {
+    try { return localStorage.getItem('tvgo_preferred_audio') || 'auto'; } catch (_) { return 'auto'; }
+  });
+  const [liveEpg, setLiveEpg] = useState({ loading: false, now: null, next: null });
+  const epgCacheRef = useRef({});
+  const profileHydratedRef = useRef(false);
+  const profileSyncTimerRef = useRef(null);
+  const pendingClearedIdsRef = useRef([]);
+
+  const updatePreferredAudio = (nextPref) => {
+    const clean = nextPref || 'auto';
+    setPreferredAudio(clean);
+    try { localStorage.setItem('tvgo_preferred_audio', clean); } catch (_) {}
+  };
+
+  useEffect(() => {
+    try { localStorage.setItem('tvgo_parental_enabled', parentalEnabled ? 'true' : 'false'); } catch (_) {}
+  }, [parentalEnabled]);
+
+  useEffect(() => {
+    try { localStorage.setItem('tvgo_parental_pin', parentalPin); } catch (_) {}
+  }, [parentalPin]);
 
   const [activeServerHost, setActiveServerHost] = useState(OFFICIAL_SERVER_HOST);
   const [username, setUsername] = useState('');
@@ -858,7 +976,7 @@ function App() {
     else enterFullscreen();
   };
 
-  const APP_VERSION = '6.8';
+  const APP_VERSION = '6.9';
   const connectingRef = useRef(false);
 
   const fetchJsonViaProxy = async (actionUrl, retries = 2) => {
@@ -1179,6 +1297,12 @@ function App() {
       );
 
       if (isBackKey) {
+        if (pinModal) {
+          e.preventDefault();
+          pendingAdultActionRef.current = null;
+          setPinModal(null);
+          return;
+        }
         if (masterSearchOpen) {
           e.preventDefault();
           setMasterSearchOpen(false);
@@ -1232,6 +1356,29 @@ function App() {
           e.preventDefault();
         }
         return;
+      }
+
+      if (pinModal && !isInput) {
+        if (pinModal.mode === 'UNLOCK' || pinModal.mode === 'DISABLE_VERIFY' || pinModal.mode === 'CHANGE_NEW') {
+          if (keyCode >= 48 && keyCode <= 57) {
+            e.preventDefault();
+            e.stopPropagation();
+            handlePinDigit(String(keyCode - 48));
+            return;
+          }
+          if (keyCode >= 96 && keyCode <= 105) {
+            e.preventDefault();
+            e.stopPropagation();
+            handlePinDigit(String(keyCode - 96));
+            return;
+          }
+          if (keyCode === 8) {
+            e.preventDefault();
+            e.stopPropagation();
+            handlePinBackspace();
+            return;
+          }
+        }
       }
 
       // Teclas multimedia Smart TV (Samsung Tizen, LG webOS, Google TV)
@@ -1336,7 +1483,147 @@ function App() {
 
     document.addEventListener('keydown', handleKeyDown, true);
     return () => document.removeEventListener('keydown', handleKeyDown, true);
-  }, [adminNotice, dismissedNotice, activeItem, selectedSerieInfo, auth, activeTab, viewMode, isPlayerFullscreen, masterSearchOpen, homePanel]);
+  }, [adminNotice, dismissedNotice, activeItem, selectedSerieInfo, auth, activeTab, viewMode, isPlayerFullscreen, masterSearchOpen, homePanel, pinModal]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`/api/device/profile?deviceId=${encodeURIComponent(deviceId)}`)
+      .then((res) => res.json())
+      .then((data) => {
+        if (cancelled || !data || !data.ok || !data.profile) return;
+        const srv = data.profile;
+        if (Array.isArray(srv.favorites)) {
+          setFavorites((prev) => {
+            const merged = Array.from(new Set([...(srv.favorites || []), ...(prev || [])]));
+            try { localStorage.setItem('tvgo_favorites', JSON.stringify(merged)); } catch (_) {}
+            return merged;
+          });
+        }
+        if (srv.resumeMap && typeof srv.resumeMap === 'object') {
+          setResumeMap((prev) => {
+            const merged = { ...(prev || {}) };
+            for (const [k, v] of Object.entries(srv.resumeMap)) {
+              if (!v || !v.id || (v.timeSec || 0) < 10) continue;
+              const localRec = merged[k];
+              if (!localRec || (v.updatedAt || 0) > (localRec.updatedAt || 0)) {
+                merged[k] = v;
+              }
+            }
+            try { localStorage.setItem('tvgo_resume_progress_v1', JSON.stringify(merged)); } catch (_) {}
+            return merged;
+          });
+        }
+        if (typeof srv.parentalEnabled === 'boolean') {
+          setParentalEnabled(srv.parentalEnabled);
+        }
+        if (typeof srv.parentalPin === 'string' && /^\d{4}$/.test(srv.parentalPin)) {
+          setParentalPin(srv.parentalPin);
+        }
+        if (typeof srv.preferredAudio === 'string' && srv.preferredAudio) {
+          updatePreferredAudio(srv.preferredAudio);
+        }
+        if (typeof srv.autoNextEpisode === 'boolean') {
+          setAutoNextEpisode(srv.autoNextEpisode);
+          try { localStorage.setItem('tvgo_auto_next_ep', srv.autoNextEpisode ? 'true' : 'false'); } catch (_) {}
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) profileHydratedRef.current = true;
+      });
+    return () => { cancelled = true; };
+  }, [deviceId]);
+
+  useEffect(() => {
+    if (!profileHydratedRef.current) return;
+    if (profileSyncTimerRef.current) clearTimeout(profileSyncTimerRef.current);
+    profileSyncTimerRef.current = setTimeout(() => {
+      const clearIds = pendingClearedIdsRef.current.splice(0, pendingClearedIdsRef.current.length);
+      fetch('/api/device/profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId,
+          favorites,
+          resumeMap,
+          clearResumeIds: clearIds,
+          parentalEnabled,
+          parentalPin,
+          preferredAudio,
+          autoNextEpisode
+        })
+      }).catch(() => {});
+    }, 1200);
+    return () => {
+      if (profileSyncTimerRef.current) clearTimeout(profileSyncTimerRef.current);
+    };
+  }, [deviceId, favorites, resumeMap, parentalEnabled, parentalPin, preferredAudio, autoNextEpisode]);
+
+  useEffect(() => {
+    if (!pinModal) return;
+    const t = setTimeout(() => {
+      const keypad = getSubzoneFocusables('pin-keypad');
+      if (keypad.length > 0) { focusElementSmooth(keypad[0]); return; }
+      const settings = getSubzoneFocusables('pin-settings');
+      if (settings.length > 0) focusElementSmooth(settings[0]);
+    }, 60);
+    return () => clearTimeout(t);
+  }, [pinModal?.mode]);
+
+  useEffect(() => {
+    if (!auth || activeTab !== 'LIVE' || !activeItem || activeItem.type !== 'LIVE' || !activeItem.streamId) {
+      setLiveEpg({ loading: false, now: null, next: null });
+      return;
+    }
+    const sid = String(activeItem.streamId);
+    const cached = epgCacheRef.current[sid];
+    if (cached && (Date.now() - cached.fetchedAt) < 5 * 60 * 1000) {
+      setLiveEpg({ loading: false, now: cached.now, next: cached.next });
+      return;
+    }
+    let cancelled = false;
+    setLiveEpg({ loading: true, now: null, next: null });
+    const epgUrl = `${activeServerHost}/player_api.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&action=get_short_epg&stream_id=${encodeURIComponent(sid)}&limit=4`;
+    fetchJsonViaProxy(epgUrl, 1)
+      .then((data) => {
+        if (cancelled) return;
+        const listings = Array.isArray(data?.epg_listings) ? data.epg_listings : [];
+        const nowMs = Date.now();
+        const parsed = listings.map((ev) => {
+          const sMs = ev.start_timestamp ? Number(ev.start_timestamp) * 1000 : (ev.start ? Date.parse(ev.start.replace(' ', 'T')) : 0);
+          const eMs = ev.stop_timestamp ? Number(ev.stop_timestamp) * 1000 : (ev.end ? Date.parse(ev.end.replace(' ', 'T')) : 0);
+          return {
+            title: decodeBase64Utf8(ev.title || ''),
+            description: decodeBase64Utf8(ev.description || ''),
+            startMs: sMs,
+            endMs: eMs,
+            startLabel: formatEpgClock(sMs),
+            endLabel: formatEpgClock(eMs)
+          };
+        }).filter((x) => x.title);
+
+        let nowProg = parsed.find((p) => p.startMs && p.endMs && nowMs >= p.startMs && nowMs <= p.endMs) || parsed[0] || null;
+        let nextProg = null;
+        if (nowProg) {
+          const nIdx = parsed.indexOf(nowProg);
+          nextProg = parsed[nIdx + 1] || null;
+          if (nowProg.startMs && nowProg.endMs > nowProg.startMs) {
+            nowProg = {
+              ...nowProg,
+              progressPct: Math.max(0, Math.min(100, Math.round(((nowMs - nowProg.startMs) / (nowProg.endMs - nowProg.startMs)) * 100)))
+            };
+          } else {
+            nowProg = { ...nowProg, progressPct: 0 };
+          }
+        }
+        epgCacheRef.current[sid] = { fetchedAt: Date.now(), now: nowProg, next: nextProg };
+        setLiveEpg({ loading: false, now: nowProg, next: nextProg });
+      })
+      .catch(() => {
+        if (!cancelled) setLiveEpg({ loading: false, now: null, next: null });
+      });
+    return () => { cancelled = true; };
+  }, [auth, activeTab, activeItem?.id, activeItem?.streamId, activeServerHost, username, password]);
 
   useEffect(() => {
     if (!auth || !deviceAccess.allowed) return;
@@ -1482,11 +1769,67 @@ function App() {
 
   const clearPlaybackProgress = (id, extraId = null) => {
     if (!id && !extraId) return;
+    if (id) pendingClearedIdsRef.current.push(id);
+    if (extraId) pendingClearedIdsRef.current.push(extraId);
     setResumeMap((prev) => {
       const next = { ...prev };
       if (id) delete next[id];
       if (extraId) delete next[extraId];
       return persistResumeMap(next);
+    });
+  };
+
+  const isLockedAdult = Boolean(parentalEnabled && !parentalUnlocked);
+
+  const requireParentalUnlock = (reasonMsg, onSuccess) => {
+    if (!isLockedAdult) {
+      if (onSuccess) onSuccess();
+      return;
+    }
+    pendingAdultActionRef.current = onSuccess || null;
+    setPinModal({
+      mode: 'UNLOCK',
+      digits: '',
+      error: '',
+      message: reasonMsg || 'Ingresa tu PIN para acceder al contenido +18'
+    });
+  };
+
+  const handlePinBackspace = () => {
+    setPinModal((prev) => (prev ? { ...prev, digits: prev.digits.slice(0, -1), error: '' } : null));
+  };
+
+  const handlePinDigit = (digit) => {
+    setPinModal((prev) => {
+      if (!prev) return null;
+      if (prev.digits.length >= 4) return prev;
+      const nextDigits = prev.digits + String(digit);
+      if (nextDigits.length < 4) {
+        return { ...prev, digits: nextDigits, error: '' };
+      }
+      if (prev.mode === 'UNLOCK') {
+        if (nextDigits === parentalPin) {
+          setParentalUnlocked(true);
+          const pendingAct = pendingAdultActionRef.current;
+          pendingAdultActionRef.current = null;
+          setTimeout(() => { if (pendingAct) pendingAct(); }, 60);
+          return null;
+        }
+        return { ...prev, digits: '', error: 'PIN incorrecto. Inténtalo de nuevo.' };
+      }
+      if (prev.mode === 'DISABLE_VERIFY') {
+        if (nextDigits === parentalPin) {
+          setParentalEnabled(false);
+          setParentalUnlocked(false);
+          return { mode: 'SETTINGS', digits: '', error: '', message: 'Control parental desactivado.' };
+        }
+        return { ...prev, digits: '', error: 'PIN incorrecto. No se desactivó el bloqueo.' };
+      }
+      if (prev.mode === 'CHANGE_NEW') {
+        setParentalPin(nextDigits);
+        return { mode: 'SETTINGS', digits: '', error: '', message: `Nuevo PIN guardado (${nextDigits}).` };
+      }
+      return { ...prev, digits: nextDigits };
     });
   };
 
@@ -1660,15 +2003,20 @@ function App() {
     let list = currentCatalog;
     if (selectedCategory === 'FAVORITES') {
       list = currentTabFavorites;
+      if (isLockedAdult) {
+        list = list.filter((item) => !isAdultText(item.categoryName) && !isAdultText(item.title));
+      }
     } else if (selectedCategory !== 'ALL') {
       list = list.filter(item => String(item.categoryId) === String(selectedCategory));
+    } else if (isLockedAdult) {
+      list = list.filter((item) => !isAdultText(item.categoryName) && !isAdultText(item.title));
     }
     const q = search.trim().toLowerCase();
     if (q) {
       list = list.filter(item => item.title.toLowerCase().includes(q));
     }
     return list;
-  }, [currentCatalog, currentTabFavorites, selectedCategory, search]);
+  }, [currentCatalog, currentTabFavorites, selectedCategory, search, isLockedAdult]);
 
   useEffect(() => {
     filteredItemsRef.current = filteredItems;
@@ -1692,8 +2040,8 @@ function App() {
       ...liveCatalog.filter((x) => favSet.has(x.id)),
       ...moviesCatalog.filter((x) => favSet.has(x.id)),
       ...seriesCatalog.filter((x) => favSet.has(x.id))
-    ];
-  }, [favorites, liveCatalog, moviesCatalog, seriesCatalog]);
+    ].filter((x) => !isLockedAdult || (!isAdultText(x.categoryName) && !isAdultText(x.title)));
+  }, [favorites, liveCatalog, moviesCatalog, seriesCatalog, isLockedAdult]);
 
   const continueWatchingItems = useMemo(() => {
     const entries = Object.values(resumeMap || {});
@@ -1716,12 +2064,13 @@ function App() {
   const masterSearchResults = useMemo(() => {
     const q = masterQuery.trim().toLowerCase();
     if (q.length < 2) return { live: [], movies: [], series: [] };
+    const allow = (x) => !isLockedAdult || (!isAdultText(x.categoryName) && !isAdultText(x.title));
     return {
-      live: liveCatalog.filter((x) => x.title.toLowerCase().includes(q)).slice(0, 12),
-      movies: moviesCatalog.filter((x) => x.title.toLowerCase().includes(q)).slice(0, 12),
-      series: seriesCatalog.filter((x) => x.title.toLowerCase().includes(q)).slice(0, 12)
+      live: liveCatalog.filter((x) => x.title.toLowerCase().includes(q) && allow(x)).slice(0, 12),
+      movies: moviesCatalog.filter((x) => x.title.toLowerCase().includes(q) && allow(x)).slice(0, 12),
+      series: seriesCatalog.filter((x) => x.title.toLowerCase().includes(q) && allow(x)).slice(0, 12)
     };
-  }, [masterQuery, liveCatalog, moviesCatalog, seriesCatalog]);
+  }, [masterQuery, liveCatalog, moviesCatalog, seriesCatalog, isLockedAdult]);
 
   const minsSinceUpdate = lastUpdatedAt ? Math.max(0, Math.floor((Date.now() - lastUpdatedAt) / 60000)) : 0;
 
@@ -1758,6 +2107,14 @@ function App() {
 
   const handleCategoryClick = (catId) => {
     const cid = String(catId);
+    const catObj = currentCategories.find((c) => String(c.category_id) === cid);
+    if (isLockedAdult && catObj && isAdultText(catObj.category_name)) {
+      requireParentalUnlock(`Contenido protegido (${catObj.category_name})`, () => {
+        setSelectedCategory(cid);
+        setVisibleLimit(120);
+      });
+      return;
+    }
     if (selectedCategory === cid) {
       const chList = getZoneFocusables('channels');
       const target = chList.find((el) => el.getAttribute('data-active') === 'true')
@@ -1938,6 +2295,19 @@ function App() {
           )}
 
           <button
+            data-action="open-parental"
+            onClick={() => setPinModal({ mode: 'SETTINGS', digits: '', error: '', message: '' })}
+            title="Control parental (+18)"
+            className={`px-2.5 py-1.5 rounded-lg border text-xs font-bold transition whitespace-nowrap ${
+              isLockedAdult
+                ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                : 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+            }`}
+          >
+            {isLockedAdult ? '🔒 Parental' : '🔓 +18'}
+          </button>
+
+          <button
             onClick={() => window.location.replace('/?_v=' + Date.now())}
             title="Actualizar aplicación"
             className="px-2 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/30 border border-cyan-400/30 text-cyan-200 text-xs font-bold transition whitespace-nowrap"
@@ -1955,6 +2325,145 @@ function App() {
           )}
         </div>
       </header>
+      )}
+
+      {/* MODAL CONTROL PARENTAL / PIN (+18) */}
+      {pinModal && (
+        <div className="fixed inset-0 z-[130] bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+          <div
+            data-zone="pin-modal"
+            className="w-full max-w-md bg-[#07152B] border border-cyan-400/50 rounded-2xl p-5 shadow-2xl space-y-4 text-white"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-cyan-500/20 pb-2.5">
+              <div className="min-w-0">
+                <h3 className="text-base sm:text-lg font-black text-white">
+                  {pinModal.mode === 'SETTINGS'
+                    ? '🛡 Control Parental (+18)'
+                    : pinModal.mode === 'CHANGE_NEW'
+                      ? '🔑 Nuevo PIN Parental (4 dígitos)'
+                      : pinModal.mode === 'DISABLE_VERIFY'
+                        ? '🔓 Ingresa tu PIN para desactivar'
+                        : '🔒 Contenido Protegido (+18)'}
+                </h3>
+                {pinModal.message && (
+                  <p className="text-xs text-cyan-300 font-semibold mt-0.5">{pinModal.message}</p>
+                )}
+              </div>
+            </div>
+
+            {pinModal.mode === 'SETTINGS' ? (
+              <div data-subzone="pin-settings" className="space-y-2.5">
+                <div className="p-3 rounded-xl bg-slate-900/90 border border-cyan-500/20 flex items-center justify-between text-xs sm:text-sm">
+                  <span className="text-slate-300 font-semibold">Estado bloqueo +18:</span>
+                  <span className={`font-black ${parentalEnabled ? (parentalUnlocked ? 'text-cyan-300' : 'text-amber-300') : 'text-emerald-300'}`}>
+                    {parentalEnabled ? (parentalUnlocked ? 'Desbloqueado (sesión)' : 'Activado con PIN') : 'Desactivado'}
+                  </span>
+                </div>
+                <button
+                  data-action="pin-toggle-enabled"
+                  onClick={() => {
+                    if (parentalEnabled) {
+                      setPinModal({ mode: 'DISABLE_VERIFY', digits: '', error: '', message: `PIN actual por defecto: 0000` });
+                    } else {
+                      setParentalEnabled(true);
+                      setParentalUnlocked(false);
+                      setPinModal((prev) => ({ ...prev, message: 'Control parental activado.' }));
+                    }
+                  }}
+                  className={`w-full py-2.5 px-4 rounded-xl font-black text-xs sm:text-sm transition ${
+                    parentalEnabled
+                      ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                      : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                  }`}
+                >
+                  {parentalEnabled ? '🔓 Desactivar bloqueo +18 (requiere PIN)' : '🔒 Activar bloqueo +18'}
+                </button>
+                <button
+                  data-action="pin-change"
+                  onClick={() => setPinModal({ mode: 'CHANGE_NEW', digits: '', error: '', message: 'Marca 4 dígitos para el nuevo PIN' })}
+                  className="w-full py-2.5 px-4 rounded-xl bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-sky-200 font-bold text-xs sm:text-sm"
+                >
+                  🔑 Cambiar PIN (actual: {parentalPin})
+                </button>
+                {parentalEnabled && parentalUnlocked && (
+                  <button
+                    data-action="pin-relock"
+                    onClick={() => {
+                      setParentalUnlocked(false);
+                      setPinModal((prev) => ({ ...prev, message: 'Sesión bloqueada nuevamente.' }));
+                    }}
+                    className="w-full py-2.5 px-4 rounded-xl bg-rose-600/30 hover:bg-rose-600/45 border border-rose-400/40 text-rose-200 font-bold text-xs sm:text-sm"
+                  >
+                    🔒 Bloquear contenido +18 ahora
+                  </button>
+                )}
+                <button
+                  data-action="pin-close"
+                  onClick={() => { pendingAdultActionRef.current = null; setPinModal(null); }}
+                  className="w-full py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs sm:text-sm"
+                >
+                  ✕ Cerrar (Volver)
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex items-center justify-center gap-3 py-2">
+                  {[0, 1, 2, 3].map((i) => (
+                    <div
+                      key={i}
+                      className={`w-11 h-12 rounded-xl border-2 flex items-center justify-center text-lg font-black ${
+                        i < pinModal.digits.length
+                          ? 'bg-sky-400/25 border-sky-400 text-white'
+                          : 'bg-slate-900 border-slate-700 text-slate-500'
+                      }`}
+                    >
+                      {i < pinModal.digits.length ? '●' : '○'}
+                    </div>
+                  ))}
+                </div>
+                {pinModal.error && (
+                  <div className="text-center text-xs font-bold text-rose-400">{pinModal.error}</div>
+                )}
+                <div className="text-center text-[0.72rem] text-slate-400">
+                  PIN predeterminado: <strong className="text-cyan-300">0000</strong>
+                </div>
+                <div data-subzone="pin-keypad" className="grid grid-cols-3 gap-2">
+                  {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
+                    <button
+                      key={d}
+                      data-digit={d}
+                      onClick={() => handlePinDigit(d)}
+                      className="py-2.5 rounded-xl bg-slate-900 hover:bg-sky-500/30 border border-cyan-500/25 text-base font-black text-white"
+                    >
+                      {d}
+                    </button>
+                  ))}
+                  <button
+                    data-action="pin-back"
+                    onClick={handlePinBackspace}
+                    className="py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-sm font-black text-amber-300"
+                  >
+                    ⌫ Borrar
+                  </button>
+                  <button
+                    data-digit="0"
+                    onClick={() => handlePinDigit('0')}
+                    className="py-2.5 rounded-xl bg-slate-900 hover:bg-sky-500/30 border border-cyan-500/25 text-base font-black text-white"
+                  >
+                    0
+                  </button>
+                  <button
+                    data-action="pin-cancel"
+                    onClick={() => { pendingAdultActionRef.current = null; setPinModal(null); }}
+                    className="py-2.5 rounded-xl bg-rose-900/50 hover:bg-rose-800/60 border border-rose-500/40 text-sm font-bold text-rose-200"
+                  >
+                    ✕ Salir
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {/* BANNER O MODAL DE MENSAJE PERSONALIZADO / COMUNICADO GLOBAL */}
@@ -2168,6 +2677,17 @@ function App() {
                   className="px-3 py-1.5 rounded-xl bg-slate-900/70 hover:bg-slate-800/80 border border-cyan-400/35 text-white font-bold text-xs sm:text-sm flex items-center gap-2 transition"
                 >
                   <span>🔍</span> Búsqueda maestra
+                </button>
+                <button
+                  data-action="open-parental"
+                  onClick={() => setPinModal({ mode: 'SETTINGS', digits: '', error: '', message: '' })}
+                  className={`px-3 py-1.5 rounded-xl border font-bold text-xs sm:text-sm flex items-center gap-1.5 transition ${
+                    isLockedAdult
+                      ? 'bg-amber-500/20 border-amber-400/45 text-amber-200'
+                      : 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200'
+                  }`}
+                >
+                  <span>{isLockedAdult ? '🔒' : '🔓'}</span> Parental
                 </button>
               </div>
 
@@ -2647,7 +3167,9 @@ function App() {
                           : 'bg-transparent text-slate-100 hover:bg-cyan-500/20 hover:text-white focus:bg-sky-500/35 focus:text-white'
                       }`}
                     >
-                      <span className="truncate">{cat.category_name}</span>
+                      <span className="truncate">
+                        {isLockedAdult && isAdultText(cat.category_name) ? `🔒 ${cat.category_name}` : cat.category_name}
+                      </span>
                       <span className="text-[0.7rem] font-mono shrink-0 opacity-85">{count}</span>
                     </button>
                   );
@@ -2763,6 +3285,9 @@ function App() {
                   recordHistory(ch);
                 }}
                 onZapChannel={handleZapLiveChannel}
+                liveEpg={liveEpg}
+                isLockedAdult={isLockedAdult}
+                onRequestParentalUnlock={requireParentalUnlock}
               />
 
               {activeItem ? (
@@ -2775,6 +3300,34 @@ function App() {
                       </div>
                       <h3 className="text-sm font-black text-white truncate mt-1">{activeItem.title}</h3>
                     </div>
+                  </div>
+
+                  {/* GUÍA EPG EN VIVO */}
+                  <div data-role="epg-box" className="p-2.5 rounded-xl bg-slate-950/70 border border-cyan-500/20 space-y-1.5">
+                    {liveEpg.loading ? (
+                      <div className="text-[0.72rem] text-cyan-300 font-semibold">Cargando guía de programación (EPG)...</div>
+                    ) : liveEpg.now ? (
+                      <>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-black text-white truncate">📺 Ahora: {liveEpg.now.title}</span>
+                          {(liveEpg.now.startLabel || liveEpg.now.endLabel) && (
+                            <span className="text-[0.7rem] font-mono text-cyan-300 shrink-0">
+                              {liveEpg.now.startLabel}–{liveEpg.now.endLabel}
+                            </span>
+                          )}
+                        </div>
+                        <div className="w-full h-1 bg-white/15 rounded-full overflow-hidden">
+                          <div className="h-full bg-cyan-400 rounded-full" style={{ width: `${liveEpg.now.progressPct || 15}%` }} />
+                        </div>
+                        {liveEpg.next && (
+                          <div className="text-[0.72rem] text-slate-300 truncate">
+                            ⏭ Siguiente: {liveEpg.next.title}{liveEpg.next.startLabel ? ` (${liveEpg.next.startLabel})` : ''}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="text-[0.72rem] text-slate-400">Guía EPG no disponible para este canal</div>
+                    )}
                   </div>
 
                   <div data-subzone="player-actions" className="flex items-center gap-2 pt-1">
@@ -2875,7 +3428,9 @@ function App() {
                           : 'bg-transparent text-slate-100 hover:bg-cyan-500/20 hover:text-white focus:bg-sky-500/35 focus:text-white'
                       }`}
                     >
-                      <span className="truncate">{cat.category_name}</span>
+                      <span className="truncate">
+                        {isLockedAdult && isAdultText(cat.category_name) ? `🔒 ${cat.category_name}` : cat.category_name}
+                      </span>
                       <span className="text-[0.7rem] font-mono shrink-0 opacity-85">{count}</span>
                     </button>
                   );
@@ -3004,6 +3559,8 @@ function App() {
                     resumeTimeSec={activeItem ? (resumeMap[activeItem.id]?.timeSec || 0) : 0}
                     onProgressSave={savePlaybackProgress}
                     onClearProgress={clearPlaybackProgress}
+                    preferredAudio={preferredAudio}
+                    onPreferredAudioChange={updatePreferredAudio}
                   />
                   {activeItem ? (
                     <div className="p-3 rounded-2xl bg-[#07152B]/90 border border-cyan-500/25 space-y-2.5 shadow-xl">
@@ -3069,6 +3626,8 @@ function App() {
                       autoNextEpisode={autoNextEpisode}
                       onToggleAutoNextEpisode={toggleAutoNextEpisode}
                       nextEpisodeTitle={hasNextEpisode ? (seriesEpisodes[currentEpisodeIndex + 1]?.shortTitle || seriesEpisodes[currentEpisodeIndex + 1]?.title || '') : ''}
+                      preferredAudio={preferredAudio}
+                      onPreferredAudioChange={updatePreferredAudio}
                     />
                   </div>
 
@@ -3237,9 +3796,15 @@ function VideoPlayer({
   onClearProgress = null,
   autoNextEpisode = true,
   onToggleAutoNextEpisode = null,
-  nextEpisodeTitle = ''
+  nextEpisodeTitle = '',
+  preferredAudio = 'auto',
+  onPreferredAudioChange = null,
+  liveEpg = null,
+  isLockedAdult = false,
+  onRequestParentalUnlock = null
 }) {
   const videoRef = useRef(null);
+  const autoAudioAppliedForRef = useRef('');
   const hlsRef = useRef(null);
   const abortRef = useRef(null);
   const hlsSessionRef = useRef('');
@@ -3369,18 +3934,19 @@ function VideoPlayer({
 
   const liveDrawerChannels = useMemo(() => {
     if (!isLiveMode) return [];
+    const allow = (c) => !isLockedAdult || (!isAdultText(c.categoryName) && !isAdultText(c.title));
     if (liveDrawerCat === 'FAVORITES') {
       const favSet = new Set(favorites || []);
-      return liveCatalog.filter((c) => favSet.has(c.id));
+      return liveCatalog.filter((c) => favSet.has(c.id) && allow(c));
     }
     if (liveDrawerCat === 'HISTORY') {
-      return (watchHistory || []).filter((h) => h.type === 'LIVE');
+      return (watchHistory || []).filter((h) => h.type === 'LIVE' && allow(h));
     }
     if (liveDrawerCat === 'ALL') {
-      return liveCatalog.slice(0, 200);
+      return liveCatalog.filter(allow).slice(0, 200);
     }
     return liveCatalog.filter((c) => String(c.categoryId) === String(liveDrawerCat));
-  }, [isLiveMode, liveDrawerCat, liveCatalog, favorites, watchHistory]);
+  }, [isLiveMode, liveDrawerCat, liveCatalog, favorites, watchHistory, isLockedAdult]);
 
   const fsSeasonEpisodes = useMemo(() => {
     return (seriesEpisodes || []).filter((ep) => String(ep.seasonNum || '1').trim() === String(selectedSeason).trim());
@@ -3446,7 +4012,10 @@ function VideoPlayer({
     }
     prevItemRef.current = item || null;
 
-    setSelectedAudioTrack(0);
+    const isDualTitle = /dual/i.test(item?.title || '');
+    const initAudioTrack = (!isLiveMode && item?.type !== 'LIVE' && preferredAudio === 'en' && isDualTitle) ? 1 : 0;
+    autoAudioAppliedForRef.current = '';
+    setSelectedAudioTrack(initAudioTrack);
     setForceTranscode(false);
     setErrorDetail('');
     const initSeek = (!isLiveMode && item?.type !== 'LIVE' && resumeTimeSec >= 10) ? Math.floor(resumeTimeSec) : 0;
@@ -3480,7 +4049,6 @@ function VideoPlayer({
       return;
     }
 
-    const isDualTitle = /dual/i.test(item.title || '');
     if (!isLiveMode && item.type !== 'LIVE' && isDualTitle) {
       setAudioTracks([
         { index: 0, label: 'Español / Latino (Pista 1)' },
@@ -3551,6 +4119,14 @@ function VideoPlayer({
         if (!isLiveMode && item?.type !== 'LIVE') {
           if (Array.isArray(data.audioTracks) && data.audioTracks.length > 0) {
             setAudioTracks(data.audioTracks);
+            if (preferredAudio && preferredAudio !== 'auto' && autoAudioAppliedForRef.current !== item?.id && data.audioTracks.length > 1) {
+              autoAudioAppliedForRef.current = item?.id || 'applied';
+              const matchedIdx = matchPreferredAudioTrack(data.audioTracks, preferredAudio);
+              if (matchedIdx >= 0 && matchedIdx !== selectedAudioTrack) {
+                setSelectedAudioTrack(matchedIdx);
+                showToast(`🔊 Audio preferido: ${data.audioTracks[matchedIdx].label}`);
+              }
+            }
           }
           if (data.durationSec && data.durationSec > 0) {
             setServerDurationSec(data.durationSec);
@@ -3814,8 +4390,11 @@ function VideoPlayer({
       setLocalTime(0);
     }
     setSelectedAudioTrack(idx);
+    if (onPreferredAudioChange) {
+      onPreferredAudioChange(inferAudioPref(audioTracks[idx], idx));
+    }
     setAudioMenuOpen(false);
-    showToast(`🔊 Audio Pista ${idx + 1}`);
+    showToast(`🔊 Audio Pista ${idx + 1} (recordado)`);
   };
 
   const handleUnmute = () => {
@@ -4107,11 +4686,16 @@ function VideoPlayer({
                       {liveCategories.map((cat) => {
                         const cid = String(cat.category_id);
                         const activeCat = liveDrawerCat === cid;
+                        const catLocked = Boolean(isLockedAdult && isAdultText(cat.category_name));
                         return (
                           <button
                             key={cid}
                             data-active={activeCat ? 'true' : 'false'}
                             onClick={() => {
+                              if (catLocked && onRequestParentalUnlock) {
+                                onRequestParentalUnlock(`Contenido protegido (${cat.category_name})`, () => setLiveDrawerCat(cid));
+                                return;
+                              }
                               if (activeCat) {
                                 const ch = document.querySelector('[data-zone="fs-live-channels"] button:not([data-role="close-btn"]):not(:disabled)');
                                 if (ch) focusElementSmooth(ch);
@@ -4123,7 +4707,9 @@ function VideoPlayer({
                               activeCat ? 'bg-amber-500 text-slate-950 font-black' : 'text-slate-200 hover:bg-white/10 focus:bg-sky-500/40 focus:text-white'
                             }`}
                           >
-                            <span className="truncate">{cat.category_name}</span>
+                            <span className="truncate">
+                        {catLocked ? `🔒 ${cat.category_name}` : cat.category_name}
+                      </span>
                             <span className="text-[0.78rem] font-mono shrink-0">{liveCategoryCounts[cid] || 0}</span>
                           </button>
                         );
@@ -4201,6 +4787,13 @@ function VideoPlayer({
                         <span className="text-[0.78rem] text-cyan-300 truncate">{item?.categoryName}</span>
                       </div>
                       <div className="text-sm font-black text-white truncate">{item?.title}</div>
+                      {liveEpg && liveEpg.now && (
+                        <div className="text-[0.74rem] text-cyan-200 truncate mt-0.5">
+                          📺 Ahora: {liveEpg.now.title}
+                          {(liveEpg.now.startLabel || liveEpg.now.endLabel) ? ` (${liveEpg.now.startLabel}–${liveEpg.now.endLabel})` : ''}
+                          {liveEpg.next ? ` · ⏭ ${liveEpg.next.title}` : ''}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -4324,6 +4917,14 @@ function VideoPlayer({
                     <span>🔊 Seleccionar Idioma / Audio</span>
                     <button onClick={() => setAudioMenuOpen(false)} className="text-slate-300 hover:text-white">✕</button>
                   </div>
+                  {preferredAudio && preferredAudio !== 'auto' && (
+                    <div className="flex items-center justify-between gap-2 text-[0.7rem] px-2 py-1 rounded-lg bg-emerald-500/15 border border-emerald-400/30 text-emerald-200">
+                      <span>Preferido: {preferredAudio === 'es' ? 'Español / Latino' : preferredAudio === 'en' ? 'Inglés / Original' : preferredAudio.replace('track:', 'Pista ')}</span>
+                      {onPreferredAudioChange && (
+                        <button onClick={() => onPreferredAudioChange('auto')} className="underline font-bold text-white">Auto</button>
+                      )}
+                    </div>
+                  )}
                   <div className="space-y-1.5">
                     {(audioTracks.length > 1
                       ? audioTracks
@@ -4699,8 +5300,13 @@ function VideoPlayer({
       {/* SELECTOR DE PISTA DE AUDIO EN MINIPANTALLA (MODO NO-FULLSCREEN) */}
       {!isFullscreen && !isLiveMode && item && (audioTracks.length > 1 || /dual/i.test(item.title || '')) && (
         <div className={`rounded-xl bg-[#07152B]/90 border border-cyan-500/30 flex flex-wrap items-center justify-between ${compact ? 'px-2.5 py-1 gap-1.5' : 'px-3 py-2 gap-2'}`}>
-          <span className={`${compact ? 'text-[0.72rem]' : 'text-[0.78rem]'} font-black text-cyan-300 flex items-center gap-1`}>
-            🔊 Idioma / Audio:
+          <span className={`${compact ? 'text-[0.72rem]' : 'text-[0.78rem]'} font-black text-cyan-300 flex items-center gap-1.5`}>
+            <span>🔊 Idioma / Audio:</span>
+            {preferredAudio && preferredAudio !== 'auto' && (
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold text-[0.65rem]">
+                Auto: {preferredAudio === 'es' ? 'Español' : preferredAudio === 'en' ? 'Inglés' : preferredAudio.replace('track:', 'P')}
+              </span>
+            )}
           </span>
           <div className="flex flex-wrap items-center gap-1.5">
             {(audioTracks.length > 1

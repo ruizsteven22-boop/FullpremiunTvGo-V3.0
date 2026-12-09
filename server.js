@@ -11,7 +11,7 @@ const { spawn } = require('child_process');
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 
-const SERVER_APP_VERSION = '6.8';
+const SERVER_APP_VERSION = '6.9';
 
 let ffmpegPath = null;
 try {
@@ -70,7 +70,142 @@ function resolveDataDir() {
 
 const DATA_DIR = resolveDataDir();
 const DB_FILE = path.join(DATA_DIR, 'db.json');
+const PROFILES_FILE = path.join(DATA_DIR, 'profiles.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
+
+let profilesCache = null;
+
+function loadProfiles() {
+  if (profilesCache) return profilesCache;
+  try {
+    if (!fs.existsSync(PROFILES_FILE)) {
+      profilesCache = {};
+      return profilesCache;
+    }
+    const raw = fs.readFileSync(PROFILES_FILE, 'utf-8');
+    const parsed = JSON.parse(raw);
+    profilesCache = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    return profilesCache;
+  } catch (_) {
+    profilesCache = {};
+    return profilesCache;
+  }
+}
+
+function saveProfiles(map) {
+  profilesCache = map;
+  try {
+    const tmp = `${PROFILES_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(map, null, 2));
+    fs.renameSync(tmp, PROFILES_FILE);
+  } catch (err) {
+    console.error('Error al guardar profiles.json:', err.message);
+  }
+}
+
+function sanitizeResumeEntry(entry) {
+  if (!entry || typeof entry !== 'object' || !entry.id) return null;
+  const id = String(entry.id).trim().slice(0, 120);
+  if (!id) return null;
+  const timeSec = Math.max(0, Math.floor(Number(entry.timeSec) || 0));
+  if (timeSec < 10) return null;
+  return {
+    id,
+    type: String(entry.type || '').slice(0, 20),
+    streamId: entry.streamId !== undefined && entry.streamId !== null ? entry.streamId : null,
+    title: String(entry.title || '').slice(0, 240),
+    shortTitle: String(entry.shortTitle || '').slice(0, 240),
+    logo: String(entry.logo || '').slice(0, 500),
+    categoryId: String(entry.categoryId || '').slice(0, 64),
+    categoryName: String(entry.categoryName || '').slice(0, 120),
+    ext: String(entry.ext || '').slice(0, 16),
+    streamUrl: String(entry.streamUrl || '').slice(0, 600),
+    fhdStreamUrl: entry.fhdStreamUrl ? String(entry.fhdStreamUrl).slice(0, 600) : null,
+    seriesId: entry.seriesId !== undefined && entry.seriesId !== null ? entry.seriesId : null,
+    seriesItemId: entry.seriesItemId ? String(entry.seriesItemId).slice(0, 120) : null,
+    seriesTitle: String(entry.seriesTitle || '').slice(0, 240),
+    seasonNum: String(entry.seasonNum || '').slice(0, 20),
+    episodeNum: entry.episodeNum !== undefined && entry.episodeNum !== null ? entry.episodeNum : '',
+    timeSec,
+    durationSec: Math.max(0, Math.floor(Number(entry.durationSec) || 0)),
+    updatedAt: Number(entry.updatedAt) || Date.now(),
+    ...(entry.episodeId ? { episodeId: String(entry.episodeId).slice(0, 120) } : {}),
+    ...(entry.isSeriesPointer ? { isSeriesPointer: true } : {})
+  };
+}
+
+function sanitizeProfilePatch(raw, existing = null) {
+  const cur = existing && typeof existing === 'object' ? existing : {};
+  let favorites = Array.isArray(cur.favorites) ? cur.favorites : [];
+  if (Array.isArray(raw.favorites)) {
+    const seen = new Set();
+    const cleaned = [];
+    for (const item of raw.favorites) {
+      const s = String(item || '').trim().slice(0, 120);
+      if (s && !seen.has(s)) {
+        seen.add(s);
+        cleaned.push(s);
+        if (cleaned.length >= 200) break;
+      }
+    }
+    favorites = cleaned;
+  }
+
+  const nextResume = raw.replaceResumeMap ? {} : { ...(cur.resumeMap || {}) };
+  if (Array.isArray(raw.clearResumeIds)) {
+    for (const cid of raw.clearResumeIds) {
+      const key = String(cid || '').trim().slice(0, 120);
+      if (key) delete nextResume[key];
+    }
+  }
+  if (raw.resumeMap && typeof raw.resumeMap === 'object' && !Array.isArray(raw.resumeMap)) {
+    for (const [k, v] of Object.entries(raw.resumeMap)) {
+      const clean = sanitizeResumeEntry(v);
+      const key = String(k || '').trim().slice(0, 120);
+      if (!clean || !key) continue;
+      const prevRec = nextResume[key];
+      if (!prevRec || (clean.updatedAt || 0) >= (prevRec.updatedAt || 0)) {
+        nextResume[key] = clean;
+      }
+    }
+  }
+  const resumeKeys = Object.keys(nextResume);
+  if (resumeKeys.length > 60) {
+    resumeKeys
+      .sort((a, b) => (nextResume[b]?.updatedAt || 0) - (nextResume[a]?.updatedAt || 0))
+      .slice(60)
+      .forEach((dropK) => delete nextResume[dropK]);
+  }
+
+  let parentalEnabled = typeof cur.parentalEnabled === 'boolean' ? cur.parentalEnabled : true;
+  if (typeof raw.parentalEnabled === 'boolean') parentalEnabled = raw.parentalEnabled;
+
+  let parentalPin = typeof cur.parentalPin === 'string' && /^\d{4}$/.test(cur.parentalPin) ? cur.parentalPin : '0000';
+  if (typeof raw.parentalPin === 'string' && /^\d{4}$/.test(raw.parentalPin.trim())) {
+    parentalPin = raw.parentalPin.trim();
+  }
+
+  let preferredAudio = typeof cur.preferredAudio === 'string' ? cur.preferredAudio : 'auto';
+  if (typeof raw.preferredAudio === 'string') {
+    const p = raw.preferredAudio.trim();
+    if (p === 'auto' || p === 'es' || p === 'en' || /^track:\d{1,2}$/.test(p)) {
+      preferredAudio = p;
+    }
+  }
+
+  let autoNextEpisode = typeof cur.autoNextEpisode === 'boolean' ? cur.autoNextEpisode : true;
+  if (typeof raw.autoNextEpisode === 'boolean') autoNextEpisode = raw.autoNextEpisode;
+
+  return {
+    favorites,
+    resumeMap: nextResume,
+    parentalEnabled,
+    parentalPin,
+    preferredAudio,
+    autoNextEpisode,
+    updatedAt: Date.now()
+  };
+}
 
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -790,6 +925,37 @@ app.get('/api/device/config', deviceSyncLimiter, (req, res) => {
     playlist: device.playlist || null,
     adminNotice: resolveAdminNoticeForDevice(device, db),
     access: computeAccess(device, db.settings)
+  });
+});
+
+// 2B. SINCRONIZACIÓN DE PERFIL POR DISPOSITIVO (FAVORITOS, PROGRESO, AUDIO Y CONTROL PARENTAL)
+app.get('/api/device/profile', deviceSyncLimiter, (req, res) => {
+  const deviceId = (req.query.deviceId || '').toString().trim();
+  if (!deviceId || deviceId.length < 4 || deviceId.length > 64) {
+    return res.status(400).json({ ok: false, error: 'deviceId inválido' });
+  }
+  const profiles = loadProfiles();
+  return res.status(200).json({
+    ok: true,
+    deviceId,
+    profile: profiles[deviceId] || null
+  });
+});
+
+app.post('/api/device/profile', deviceSyncLimiter, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const deviceId = (body.deviceId || '').toString().trim();
+  if (!deviceId || deviceId.length < 4 || deviceId.length > 64) {
+    return res.status(400).json({ ok: false, error: 'deviceId inválido' });
+  }
+  const profiles = loadProfiles();
+  const updated = sanitizeProfilePatch(body, profiles[deviceId]);
+  profiles[deviceId] = updated;
+  saveProfiles(profiles);
+  return res.status(200).json({
+    ok: true,
+    deviceId,
+    profile: updated
   });
 });
 
@@ -2012,13 +2178,16 @@ app.get('/api/media/stream', (req, res) => {
 
   const initialTranscodeVideo = requestedTranscode || cachedNeedsTranscode;
   const initialDisableAudio = cachedNeedsNoAudio;
+  const effectiveAudioTrack = (cachedMeta && Array.isArray(cachedMeta.audioTracks) && cachedMeta.audioTracks.length > 0 && audioTrack >= cachedMeta.audioTracks.length)
+    ? 0
+    : audioTrack;
 
   const buildOutputArgs = (transcodeVideo, disableAudio) => {
     const out = ['-map', '0:V:0?'];
     if (disableAudio) {
       out.push('-an');
     } else {
-      out.push('-map', `0:a:${audioTrack}?`);
+      out.push('-map', `0:a:${effectiveAudioTrack}?`);
     }
     out.push('-sn');
 
@@ -2413,6 +2582,9 @@ app.get('/api/hls/start', (req, res) => {
 
   const initialTranscodeVideo = requestedTranscode || cachedNeedsTranscode;
   const initialDisableAudio = cachedNeedsNoAudio;
+  const effectiveAudioTrack = (cachedMeta && Array.isArray(cachedMeta.audioTracks) && cachedMeta.audioTracks.length > 0 && audioTrack >= cachedMeta.audioTracks.length)
+    ? 0
+    : audioTrack;
 
   const sess = {
     sessionId,
@@ -2465,7 +2637,7 @@ app.get('/api/hls/start', (req, res) => {
     if (disableAudio) {
       args.push('-an');
     } else {
-      args.push('-map', `0:a:${audioTrack}?`);
+      args.push('-map', `0:a:${effectiveAudioTrack}?`);
     }
     args.push('-sn');
 

@@ -11,7 +11,7 @@ const { spawn } = require('child_process');
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 
-const SERVER_APP_VERSION = '6.10';
+const SERVER_APP_VERSION = '6.11';
 
 let ffmpegPath = null;
 try {
@@ -1905,6 +1905,14 @@ function parseFfmpegStderrTracks(stderrData) {
   };
 }
 
+function resolveValidAudioTrackIndex(tracks, requestedIdx = 0) {
+  if (!Array.isArray(tracks) || tracks.length === 0) return Math.max(0, requestedIdx || 0);
+  const req = Math.max(0, requestedIdx || 0);
+  if (tracks[req] && !tracks[req].broken) return tracks[req].index;
+  const firstValid = tracks.find((t) => !t.broken);
+  return firstValid ? firstValid.index : 0;
+}
+
 app.get('/api/media/tracks', (req, res) => {
   const targetUrl = (req.query.url || '').toString().trim();
   if (!targetUrl || !ffmpegPath) {
@@ -2162,8 +2170,8 @@ app.get('/api/media/stream', (req, res) => {
   });
 
   const isLiveTarget = targetUrl.includes('/live/') || /\.ts(\?|$)/i.test(targetUrl);
-  const probeSize = isLiveTarget ? '128000' : '2000000';
-  const analyzeDur = isLiveTarget ? '150000' : '500000';
+  const probeSize = isLiveTarget ? '1500000' : '2000000';
+  const analyzeDur = isLiveTarget ? '1500000' : '1000000';
 
   const cachedMeta = mediaTracksCache.get(targetUrl);
   const cachedNeedsTranscode = Boolean(
@@ -2174,13 +2182,11 @@ app.get('/api/media/stream', (req, res) => {
       cachedMeta.videoWidth > 1920
     )
   );
-  const cachedNeedsNoAudio = Boolean(cachedMeta && cachedMeta.ok && cachedMeta.hasValidAudio === false);
+  const cachedNeedsNoAudio = Boolean(!isLiveTarget && cachedMeta && cachedMeta.ok && cachedMeta.hasValidAudio === false);
 
   const initialTranscodeVideo = requestedTranscode || cachedNeedsTranscode;
   const initialDisableAudio = cachedNeedsNoAudio;
-  const effectiveAudioTrack = (cachedMeta && Array.isArray(cachedMeta.audioTracks) && cachedMeta.audioTracks.length > 0 && audioTrack >= cachedMeta.audioTracks.length)
-    ? 0
-    : audioTrack;
+  let effectiveAudioTrack = resolveValidAudioTrackIndex(cachedMeta?.audioTracks, audioTrack);
 
   const buildOutputArgs = (transcodeVideo, disableAudio) => {
     const out = ['-map', '0:V:0?'];
@@ -2276,13 +2282,13 @@ app.get('/api/media/stream', (req, res) => {
         uRes.pipe(targetProc.stdin);
       };
 
-      const startFfmpegProc = (transcodeVideo, disableAudio, isFallback = false) => {
+      const startFfmpegProc = (transcodeVideo, disableAudio, isFallback = false, useDeepProbe = false) => {
         if (closed) return null;
         const args = [
           '-hide_banner',
           '-threads', '2',
-          '-probesize', probeSize,
-          '-analyzeduration', analyzeDur,
+          '-probesize', useDeepProbe ? '3500000' : probeSize,
+          '-analyzeduration', useDeepProbe ? '3500000' : analyzeDur,
           '-i', 'pipe:0',
           ...buildOutputArgs(transcodeVideo, disableAudio)
         ];
@@ -2308,22 +2314,32 @@ app.get('/api/media/stream', (req, res) => {
           checked = true;
 
           const parsedInfo = parseFfmpegStderrTracks(stderrBuf);
-          if (parsedInfo.ok) {
+          if (parsedInfo.ok && (!isLiveTarget || parsedInfo.hasValidAudio)) {
             mediaTracksCache.set(targetUrl, parsedInfo);
           }
+
+          const bestAudioIdx = resolveValidAudioTrackIndex(parsedInfo.audioTracks, effectiveAudioTrack);
+          const needAudioSwitch = parsedInfo.hasValidAudio && bestAudioIdx !== effectiveAudioTrack;
+          if (needAudioSwitch) effectiveAudioTrack = bestAudioIdx;
 
           const needV = !parsedInfo.videoCodec ||
             parsedInfo.videoCodec !== 'h264' ||
             parsedInfo.is10Bit ||
             parsedInfo.videoWidth > 1920 ||
             stderrBuf.includes('not supported by the bitstream filter');
-          const needNoA = !parsedInfo.hasValidAudio;
+          const declaredAudioButUnprobed = !fromClose && parsedInfo.audioTracks.length > 0 && !parsedInfo.hasValidAudio;
+          const needNoA = parsedInfo.audioTracks.length === 0 || (fromClose && !parsedInfo.hasValidAudio);
 
-          if ((needV && !transcodeVideo) || (needNoA && !disableAudio) || fromClose) {
+          if ((needV && !transcodeVideo) || declaredAudioButUnprobed || needAudioSwitch || (needNoA && !disableAudio) || fromClose) {
             switched = true;
             uRes.removeListener('data', onInitialData);
             try { child.kill('SIGKILL'); } catch (_) {}
-            const p2 = startFfmpegProc(needV || fromClose || transcodeVideo, needNoA || disableAudio, true);
+            const p2 = startFfmpegProc(
+              needV || fromClose || transcodeVideo,
+              declaredAudioButUnprobed ? false : (needNoA || disableAudio),
+              true,
+              declaredAudioButUnprobed
+            );
             if (p2) {
               for (const c of initialChunks) {
                 if (p2.stdin.writable) p2.stdin.write(c);
@@ -2566,8 +2582,8 @@ app.get('/api/hls/start', (req, res) => {
   }
 
   const isLiveTarget = targetUrl.includes('/live/') || /\.ts(\?|$)/i.test(targetUrl);
-  const probeSize = isLiveTarget ? '128000' : '2000000';
-  const analyzeDur = isLiveTarget ? '150000' : '500000';
+  const probeSize = isLiveTarget ? '1500000' : '2000000';
+  const analyzeDur = isLiveTarget ? '1500000' : '1000000';
 
   const cachedMeta = mediaTracksCache.get(targetUrl);
   const cachedNeedsTranscode = Boolean(
@@ -2578,13 +2594,11 @@ app.get('/api/hls/start', (req, res) => {
       cachedMeta.videoWidth > 1920
     )
   );
-  const cachedNeedsNoAudio = Boolean(cachedMeta && cachedMeta.ok && cachedMeta.hasValidAudio === false);
+  const cachedNeedsNoAudio = Boolean(!isLiveTarget && cachedMeta && cachedMeta.ok && cachedMeta.hasValidAudio === false);
 
   const initialTranscodeVideo = requestedTranscode || cachedNeedsTranscode;
   const initialDisableAudio = cachedNeedsNoAudio;
-  const effectiveAudioTrack = (cachedMeta && Array.isArray(cachedMeta.audioTracks) && cachedMeta.audioTracks.length > 0 && audioTrack >= cachedMeta.audioTracks.length)
-    ? 0
-    : audioTrack;
+  let effectiveAudioTrack = resolveValidAudioTrackIndex(cachedMeta?.audioTracks, audioTrack);
 
   const sess = {
     sessionId,
@@ -2615,7 +2629,7 @@ app.get('/api/hls/start', (req, res) => {
     sess.unregisterSession = registerDeviceStream(deviceId, playId, () => destroyHlsSession(sessionId));
   }
 
-  const buildHlsArgs = (transcodeVideo, disableAudio, useSeekUrl = false) => {
+  const buildHlsArgs = (transcodeVideo, disableAudio, useSeekUrl = false, deepProbe = false) => {
     const args = ['-hide_banner', '-threads', '2', '-fflags', useSeekUrl ? '+genpts+discardcorrupt+fastseek' : '+genpts+discardcorrupt'];
     if (useSeekUrl) {
       args.push(
@@ -2633,8 +2647,8 @@ app.get('/api/hls/start', (req, res) => {
       args.push('-ss', String(startSec), '-i', targetUrl);
     } else {
       args.push(
-        '-probesize', probeSize,
-        '-analyzeduration', analyzeDur,
+        '-probesize', deepProbe ? '3500000' : probeSize,
+        '-analyzeduration', deepProbe ? '3500000' : analyzeDur,
         '-i', 'pipe:0'
       );
     }
@@ -2778,7 +2792,7 @@ app.get('/api/hls/start', (req, res) => {
       sess.uRes = uRes;
       const initialChunks = [];
       let initialBytes = 0;
-      const MAX_INITIAL_BYTES = 4 * 1024 * 1024;
+      const MAX_INITIAL_BYTES = 6 * 1024 * 1024;
       const VOD_BURST_BYTES = 4 * 1024 * 1024;
       let currentTranscode = initialTranscodeVideo;
       let currentNoAudio = initialDisableAudio;
@@ -2848,7 +2862,7 @@ app.get('/api/hls/start', (req, res) => {
         startVodPacing();
       };
 
-      const triggerFallbackProc = (nextTranscode, nextNoAudio) => {
+      const triggerFallbackProc = (nextTranscode, nextNoAudio, useDeepProbe = false) => {
         if (sess.cleaned || switched) return;
         switched = true;
         currentTranscode = nextTranscode;
@@ -2864,7 +2878,7 @@ app.get('/api/hls/start', (req, res) => {
         clearDirFiles();
 
         if (initialChunks.length > 0 && initialBytes < MAX_INITIAL_BYTES) {
-          const p2 = startProc(nextTranscode, nextNoAudio, true);
+          const p2 = startProc(nextTranscode, nextNoAudio, true, useDeepProbe);
           if (p2) {
             for (const c of initialChunks) {
               if (p2.stdin.writable) p2.stdin.write(c);
@@ -2882,7 +2896,7 @@ app.get('/api/hls/start', (req, res) => {
               return finishError(502, 'Error al reabrir stream en modo compatible');
             }
             sess.uRes = uRes2;
-            const p2 = startProc(nextTranscode, nextNoAudio, true);
+            const p2 = startProc(nextTranscode, nextNoAudio, true, useDeepProbe);
             if (p2) {
               attachControlledFeeder(uRes2, p2);
               lockedIn = true;
@@ -2892,9 +2906,9 @@ app.get('/api/hls/start', (req, res) => {
         }
       };
 
-      const startProc = (transcodeVideo, disableAudio, isFallback = false) => {
+      const startProc = (transcodeVideo, disableAudio, isFallback = false, useDeepProbe = false) => {
         if (sess.cleaned) return null;
-        const args = buildHlsArgs(transcodeVideo, disableAudio, false);
+        const args = buildHlsArgs(transcodeVideo, disableAudio, false, useDeepProbe);
         const child = spawn(ffmpegPath, args, { stdio: ['pipe', 'ignore', 'pipe'] });
         child.stdin.on('error', () => {});
         sess.proc = child;
@@ -2917,8 +2931,14 @@ app.get('/api/hls/start', (req, res) => {
           checked = true;
 
           const parsedInfo = parseFfmpegStderrTracks(stderrBuf);
-          if (parsedInfo.ok) {
+          if (parsedInfo.ok && (!isLiveTarget || parsedInfo.hasValidAudio)) {
             mediaTracksCache.set(targetUrl, parsedInfo);
+          }
+
+          const bestAudioIdx = resolveValidAudioTrackIndex(parsedInfo.audioTracks, effectiveAudioTrack);
+          const needAudioSwitch = parsedInfo.hasValidAudio && bestAudioIdx !== effectiveAudioTrack;
+          if (needAudioSwitch) {
+            effectiveAudioTrack = bestAudioIdx;
           }
 
           const needV = !parsedInfo.videoCodec ||
@@ -2926,13 +2946,15 @@ app.get('/api/hls/start', (req, res) => {
             parsedInfo.is10Bit ||
             parsedInfo.videoWidth > 1920 ||
             stderrBuf.includes('not supported by the bitstream filter');
-          const needNoA = !parsedInfo.hasValidAudio;
-          const forceLiveIdrTranscode = isLiveTarget && needNoA;
+          const declaredAudioButUnprobed = !fromClose && parsedInfo.audioTracks.length > 0 && !parsedInfo.hasValidAudio;
+          const needNoA = parsedInfo.audioTracks.length === 0 || (fromClose && !parsedInfo.hasValidAudio);
+          const forceLiveIdrTranscode = isLiveTarget && (declaredAudioButUnprobed || needNoA);
 
-          if ((needV && !transcodeVideo) || (needNoA && !disableAudio) || (forceLiveIdrTranscode && !transcodeVideo) || fromClose) {
+          if ((needV && !transcodeVideo) || declaredAudioButUnprobed || needAudioSwitch || (needNoA && !disableAudio) || (forceLiveIdrTranscode && !transcodeVideo) || fromClose) {
             triggerFallbackProc(
               Boolean(needV || forceLiveIdrTranscode || fromClose || transcodeVideo),
-              Boolean(needNoA || disableAudio)
+              declaredAudioButUnprobed ? false : Boolean(needNoA || disableAudio),
+              declaredAudioButUnprobed
             );
           } else {
             lockStreamToProc(child);
@@ -3013,7 +3035,7 @@ app.get('/api/hls/start', (req, res) => {
         if (!responded) {
           finishError(502, 'Tiempo de espera agotado al preparar segmentos HLS');
         }
-      }, 14000);
+      }, 16000);
     });
     return;
   }

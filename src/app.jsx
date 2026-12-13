@@ -976,7 +976,7 @@ function App() {
     else enterFullscreen();
   };
 
-  const APP_VERSION = '6.10';
+  const APP_VERSION = '6.11';
   const connectingRef = useRef(false);
 
   const fetchJsonViaProxy = async (actionUrl, retries = 2) => {

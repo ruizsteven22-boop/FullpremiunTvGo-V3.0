@@ -2640,8 +2640,17 @@ function App() {
                 <span>🔄</span> {loading ? loadingStatus : 'Sincronizar y Entrar'}
               </button>
 
-              <div className="text-center text-[0.72rem] text-slate-400">
-                Soporte: WhatsApp <strong className="text-slate-200">+56979429123</strong> | <strong className="text-slate-200">activations@app.fullpremiumtvcl.com</strong>
+              <div className="text-center text-[0.72rem] text-slate-400 space-y-1.5">
+                <div>
+                  Soporte: WhatsApp <strong className="text-slate-200">+56979429123</strong> | <strong className="text-slate-200">activaciones@app.fullpremiumtvcl.com</strong>
+                </div>
+                <nav aria-label="Información legal y de contacto" className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[0.68rem]">
+                  <a href="/about" className="text-cyan-300 hover:underline">Acerca de</a>
+                  <a href="/contact" className="text-cyan-300 hover:underline">Contacto</a>
+                  <a href="/terms" className="text-cyan-300 hover:underline">Términos</a>
+                  <a href="/privacy" className="text-cyan-300 hover:underline">Privacidad</a>
+                  <a href="/client.html" className="text-cyan-300 hover:underline">Portal</a>
+                </nav>
               </div>
             </div>
           </div>

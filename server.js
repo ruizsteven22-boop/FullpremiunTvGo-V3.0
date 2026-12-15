@@ -3254,6 +3254,13 @@ const HOME_MARKDOWN = [
   '## Gestión de dispositivos',
   '',
   'Para activar pantallas, gestionar licencias anuales o asignar listas de reproducción, ingresa al [Portal de Gestión](https://app.fullpremiumtvcl.com/client.html) con el ID y PIN de tu dispositivo.',
+  '',
+  '## Información y enlaces legales',
+  '',
+  '- [Acerca de](https://app.fullpremiumtvcl.com/about)',
+  '- [Contacto](https://app.fullpremiumtvcl.com/contact)',
+  '- [Términos y Condiciones](https://app.fullpremiumtvcl.com/terms)',
+  '- [Política de Privacidad](https://app.fullpremiumtvcl.com/privacy)',
   ''
 ].join('\n');
 
@@ -3301,6 +3308,75 @@ app.use((req, res, next) => {
   }
   next();
 });
+
+const PAGES_DIR = path.join(__dirname, 'pages');
+
+const STATIC_PAGE_MARKDOWN = {
+  about: [
+    '# Acerca de Full Premium TvGo',
+    '',
+    'Full Premium TvGo (TVGOPLAY) es una aplicación reproductora OTT para televisores Smart TV Samsung Tizen, navegadores web modernos, Android e iOS.',
+    '',
+    '- Sitio web: https://app.fullpremiumtvcl.com/',
+    '- Portal de gestión: https://app.fullpremiumtvcl.com/client.html',
+    '- Contacto: https://app.fullpremiumtvcl.com/contact',
+    '',
+    '## Capacidades de la plataforma',
+    '',
+    '- TV en vivo con guía EPG, categorías y búsqueda instantánea.',
+    '- Cine y series bajo demanda con avance rápido, reproducción continua y reanudación desde el último minuto visto.',
+    '- Favoritos sincronizados, control parental por PIN y selección de audio preferido.',
+    '- Activación y administración remota por ID de pantalla y PIN fijo.',
+    '',
+    '> Naturaleza del servicio: Full Premium TvGo es exclusivamente un reproductor de vídeo y no aloja ni vende canales, películas ni suscripciones de terceros.',
+    ''
+  ].join('\n'),
+  contact: [
+    '# Contacto y Soporte Técnico — Full Premium TvGo',
+    '',
+    'Canales oficiales de atención en español para activaciones, soporte técnico y consultas sobre dispositivos.',
+    '',
+    '- WhatsApp: +56 9 7942 9123 (https://wa.me/56979429123)',
+    '- Correo electrónico: activaciones@app.fullpremiumtvcl.com',
+    '- Portal de Gestión: https://app.fullpremiumtvcl.com/client.html',
+    '- Cobertura: Chile y Latinoamérica',
+    ''
+  ].join('\n'),
+  terms: [
+    '# Términos y Condiciones — Full Premium TvGo',
+    '',
+    'Última actualización: 14 de diciembre de 2026.',
+    '',
+    '1. Full Premium TvGo es un software reproductor de medios y no suministra ni aloja señales de TV o contenido protegido.',
+    '2. Cada usuario es responsable de las listas M3U, credenciales Xtream o enlaces autorizados que cargue desde el Portal de Gestión.',
+    '3. La aplicación incluye prueba técnica inicial y licencia anual vinculada al ID de pantalla.',
+    '4. Consultas legales o de uso: activaciones@app.fullpremiumtvcl.com (https://app.fullpremiumtvcl.com/contact).',
+    ''
+  ].join('\n'),
+  privacy: [
+    '# Política de Privacidad — Full Premium TvGo',
+    '',
+    'Última actualización: 14 de diciembre de 2026.',
+    '',
+    '- Datos operativos almacenados: ID de pantalla, PIN fijo, preferencias de usuario (favoritos, progreso de reproducción, audio preferido, control parental) y metadatos técnicos de conexión para soporte y seguridad.',
+    '- Finalidad: habilitar la sincronización de preferencias, carga remota de listas y verificación de licencia. No vendemos ni cedemos datos a terceros.',
+    '- Solicitudes de acceso o eliminación: activaciones@app.fullpremiumtvcl.com.',
+    ''
+  ].join('\n')
+};
+
+for (const slug of ['about', 'contact', 'terms', 'privacy']) {
+  app.get('/' + slug, (req, res) => {
+    res.vary('Accept');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    if (wantsMarkdown(req)) {
+      res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+      return res.status(200).send(STATIC_PAGE_MARKDOWN[slug]);
+    }
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    return res.sendFile(path.join(PAGES_DIR, slug + '.html'));
+  });
+}
 
 app.use(express.static(PUBLIC_DIR, { index: 'index.html', etag: false, lastModified: false }));
 

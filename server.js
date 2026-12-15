@@ -3228,6 +3228,165 @@ app.get('/llms.txt', (_req, res) => {
   res.sendFile(path.join(PUBLIC_DIR, 'llms.txt'));
 });
 
+app.get('/.well-known/mcp/server-card.json', (_req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.sendFile(path.join(PUBLIC_DIR, '.well-known', 'mcp', 'server-card.json'));
+});
+
+const MCP_SERVER_INFO = {
+  name: 'full-premium-tvgo',
+  title: 'Full Premium TvGo',
+  version: `${SERVER_APP_VERSION}.0`
+};
+
+const MCP_TOOLS = [
+  {
+    name: 'get_platform_info',
+    description: 'Devuelve información oficial sobre Full Premium TvGo, plataformas compatibles, canales de soporte y enlaces institucionales.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+  },
+  {
+    name: 'check_device_status',
+    description: 'Consulta el estado público de activación y configuración de una pantalla Full Premium TvGo mediante su deviceId (por ejemplo TVGO-XXXX-XXXX).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        deviceId: { type: 'string', description: 'Identificador único de la pantalla, por ejemplo TVGO-X803-UNGO.' }
+      },
+      required: ['deviceId'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'get_support_contact',
+    description: 'Obtiene los canales oficiales de soporte técnico, activación de licencias y Portal de Gestión de Full Premium TvGo.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+  }
+];
+
+function executeMcpTool(name, args) {
+  if (name === 'get_platform_info') {
+    return {
+      name: 'Full Premium TvGo',
+      alternateName: 'TVGOPLAY',
+      description: 'Plataforma reproductora OTT para Smart TV, móvil y web con canales en vivo, películas y series bajo demanda.',
+      supportedPlatforms: ['Samsung Tizen Smart TV', 'Web', 'Android', 'iOS'],
+      urls: {
+        home: 'https://app.fullpremiumtvcl.com/',
+        portal: 'https://app.fullpremiumtvcl.com/client.html',
+        about: 'https://app.fullpremiumtvcl.com/about',
+        contact: 'https://app.fullpremiumtvcl.com/contact',
+        terms: 'https://app.fullpremiumtvcl.com/terms',
+        privacy: 'https://app.fullpremiumtvcl.com/privacy',
+        llms: 'https://app.fullpremiumtvcl.com/llms.txt'
+      },
+      support: { whatsapp: '+56979429123', email: 'activaciones@app.fullpremiumtvcl.com' }
+    };
+  }
+  if (name === 'get_support_contact') {
+    return {
+      whatsapp: '+56 9 7942 9123',
+      whatsappUrl: 'https://wa.me/56979429123',
+      email: 'activaciones@app.fullpremiumtvcl.com',
+      portalUrl: 'https://app.fullpremiumtvcl.com/client.html',
+      contactPageUrl: 'https://app.fullpremiumtvcl.com/contact',
+      language: 'es'
+    };
+  }
+  if (name === 'check_device_status') {
+    const id = args && args.deviceId ? String(args.deviceId).trim().toUpperCase() : '';
+    if (!id || id.length < 4 || id.length > 64) {
+      return { ok: false, error: 'deviceId inválido' };
+    }
+    const db = loadDb();
+    const device = db.devices && db.devices[id];
+    if (!device) {
+      return { ok: false, deviceId: id, error: 'Dispositivo no encontrado' };
+    }
+    const acc = computeAccess(device, db.settings) || {};
+    return {
+      ok: true,
+      deviceId: device.deviceId,
+      serverVersion: SERVER_APP_VERSION,
+      hasPlaylist: Boolean(device.playlist),
+      accessStatus: acc.status || null,
+      daysLeft: typeof acc.daysLeft === 'number' ? acc.daysLeft : null
+    };
+  }
+  return null;
+}
+
+app.options('/mcp', (_req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Mcp-Session-Id');
+  return res.status(204).end();
+});
+
+app.get('/mcp', (_req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  return res.status(200).json({
+    serverInfo: MCP_SERVER_INFO,
+    protocolVersion: '2025-06-18',
+    transport: 'streamable-http',
+    serverCard: 'https://app.fullpremiumtvcl.com/.well-known/mcp/server-card.json',
+    instructions: 'Envía solicitudes JSON-RPC 2.0 mediante POST /mcp.'
+  });
+});
+
+app.post('/mcp', deviceSyncLimiter, (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const id = Object.prototype.hasOwnProperty.call(body, 'id') ? body.id : null;
+  const method = typeof body.method === 'string' ? body.method : '';
+  const params = body.params && typeof body.params === 'object' ? body.params : {};
+
+  if (method === 'initialize') {
+    return res.status(200).json({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion: '2025-06-18',
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: MCP_SERVER_INFO
+      }
+    });
+  }
+  if (method === 'notifications/initialized') {
+    return res.status(202).end();
+  }
+  if (method === 'ping') {
+    return res.status(200).json({ jsonrpc: '2.0', id, result: {} });
+  }
+  if (method === 'tools/list') {
+    return res.status(200).json({ jsonrpc: '2.0', id, result: { tools: MCP_TOOLS } });
+  }
+  if (method === 'tools/call') {
+    const toolName = typeof params.name === 'string' ? params.name : '';
+    const args = params.arguments && typeof params.arguments === 'object' ? params.arguments : {};
+    const output = executeMcpTool(toolName, args);
+    if (!output) {
+      return res.status(200).json({
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32602, message: `Unknown tool: ${toolName}` }
+      });
+    }
+    return res.status(200).json({
+      jsonrpc: '2.0',
+      id,
+      result: { content: [{ type: 'text', text: JSON.stringify(output) }] }
+    });
+  }
+  return res.status(200).json({
+    jsonrpc: '2.0',
+    id,
+    error: { code: -32601, message: `Method not found: ${method}` }
+  });
+});
+
 // 10. ARCHIVOS ESTÁTICOS (SIN CACHÉ EN HTML/SW PARA ACTUALIZACIÓN INMEDIATA EN SMART TV)
 app.use((req, res, next) => {
   if (req.path === '/' || req.path.endsWith('.html') || req.path === '/sw.js' || req.path === '/app.bundle.js' || req.path === '/app.css') {

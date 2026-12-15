@@ -1,0 +1,62 @@
+{
+  "name": "Full Premium TvGo",
+  "version": "6.11.0",
+  "description": "Servidor MCP informativo y de consulta pública de estado de pantallas para la plataforma OTT Full Premium TvGo.",
+  "endpoint": "https://app.fullpremiumtvcl.com/mcp",
+  "protocolVersion": "2025-06-18",
+  "serverInfo": {
+    "name": "full-premium-tvgo",
+    "title": "Full Premium TvGo",
+    "version": "6.11.0"
+  },
+  "transport": {
+    "type": "streamable-http",
+    "endpoint": "/mcp"
+  },
+  "capabilities": {
+    "tools": {
+      "listChanged": false
+    },
+    "resources": false,
+    "prompts": false
+  },
+  "authentication": {
+    "required": false
+  },
+  "tools": [
+    {
+      "name": "get_platform_info",
+      "description": "Devuelve información oficial sobre Full Premium TvGo, plataformas compatibles, canales de soporte y enlaces institucionales.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "check_device_status",
+      "description": "Consulta el estado público de activación y configuración de una pantalla Full Premium TvGo mediante su deviceId (por ejemplo TVGO-XXXX-XXXX).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "description": "Identificador único de la pantalla, por ejemplo TVGO-X803-UNGO."
+          }
+        },
+        "required": ["deviceId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_support_contact",
+      "description": "Obtiene los canales oficiales de soporte técnico, activación de licencias y Portal de Gestión de Full Premium TvGo.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    }
+  ],
+  "documentationUrl": "https://app.fullpremiumtvcl.com/llms.txt"
+}

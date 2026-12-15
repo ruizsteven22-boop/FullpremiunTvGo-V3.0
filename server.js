@@ -3232,6 +3232,76 @@ app.use((req, res, next) => {
   next();
 });
 
+const HOME_MARKDOWN = [
+  '# Full Premium TvGo — Plataforma OTT',
+  '',
+  'Full Premium TvGo es la plataforma OTT oficial para Smart TV, móvil y web con canales de TV en vivo, películas y series bajo demanda.',
+  '',
+  '- Sitio web: https://app.fullpremiumtvcl.com/',
+  '- Portal de gestión: https://app.fullpremiumtvcl.com/client.html',
+  '- Soporte: +56 9 7942 9123 | activaciones@app.fullpremiumtvcl.com',
+  '',
+  '## Contenido disponible',
+  '',
+  '- TV en vivo con guía de programación (EPG) y control parental.',
+  '- Catálogo de películas y series bajo demanda con reanudación de reproducción y selección de audio.',
+  '- Favoritos e historial sincronizados por dispositivo.',
+  '',
+  '## Plataformas compatibles',
+  '',
+  'Samsung Tizen Smart TV, navegadores web modernos, Android e iOS.',
+  '',
+  '## Gestión de dispositivos',
+  '',
+  'Para activar pantallas, gestionar licencias anuales o asignar listas de reproducción, ingresa al [Portal de Gestión](https://app.fullpremiumtvcl.com/client.html) con el ID y PIN de tu dispositivo.',
+  ''
+].join('\n');
+
+const CLIENT_MARKDOWN = [
+  '# Portal de Gestión — Full Premium TvGo',
+  '',
+  'Portal oficial para activar dispositivos, consultar licencias y administrar listas de reproducción en Full Premium TvGo.',
+  '',
+  '- URL: https://app.fullpremiumtvcl.com/client.html',
+  '- Aplicación principal: https://app.fullpremiumtvcl.com/',
+  '- Soporte: +56 9 7942 9123 | activaciones@app.fullpremiumtvcl.com',
+  '',
+  '## Acceso de clientes y administradores',
+  '',
+  '- Clientes: ingresa con el ID de pantalla y el PIN fijo mostrados en tu TV para asignar listas o activar tu licencia.',
+  '- Administradores: gestiona dispositivos, vigencias, listas y mensajes internos.',
+  '',
+  '> Atención: Full Premium TvGo es un reproductor de vídeo y no ofrece canales ni contenido protegido; cada usuario ingresa sus propias listas o credenciales autorizadas.',
+  ''
+].join('\n');
+
+function wantsMarkdown(req) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  const accept = String(req.headers.accept || '').toLowerCase();
+  if (!accept.includes('text/markdown')) return false;
+  const getQ = (mime) => {
+    const m = accept.match(new RegExp(mime.replace('/', '\\/') + '(?:\\s*;[^,]*)?'));
+    if (!m) return -1;
+    const qm = m[0].match(/;\s*q\s*=\s*([0-9.]+)/);
+    return qm ? parseFloat(qm[1]) : 1;
+  };
+  const mdQ = getQ('text/markdown');
+  const htmlQ = getQ('text/html');
+  return mdQ > 0 && mdQ >= htmlQ;
+}
+
+app.use((req, res, next) => {
+  if (req.path === '/' || req.path === '/index.html' || req.path === '/client.html') {
+    res.vary('Accept');
+    if (wantsMarkdown(req)) {
+      const body = req.path === '/client.html' ? CLIENT_MARKDOWN : HOME_MARKDOWN;
+      res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+      return res.status(200).send(body);
+    }
+  }
+  next();
+});
+
 app.use(express.static(PUBLIC_DIR, { index: 'index.html', etag: false, lastModified: false }));
 
 app.use((req, res) => {

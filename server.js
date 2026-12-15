@@ -3306,6 +3306,20 @@ function wantsMarkdown(req) {
 app.use((req, res, next) => {
   if (req.path === '/' || req.path === '/index.html' || req.path === '/client.html') {
     res.vary('Accept');
+    if (req.path === '/' || req.path === '/index.html') {
+      res.setHeader(
+        'Link',
+        '<https://app.fullpremiumtvcl.com/llms.txt>; rel="describedby"; type="text/plain", ' +
+        '<https://app.fullpremiumtvcl.com/>; rel="alternate"; type="text/markdown", ' +
+        '<https://app.fullpremiumtvcl.com/sitemap.xml>; rel="sitemap"; type="application/xml"'
+      );
+    } else {
+      res.setHeader(
+        'Link',
+        '<https://app.fullpremiumtvcl.com/llms.txt>; rel="describedby"; type="text/plain", ' +
+        '<https://app.fullpremiumtvcl.com/client.html>; rel="alternate"; type="text/markdown"'
+      );
+    }
     if (wantsMarkdown(req)) {
       const body = req.path === '/client.html' ? CLIENT_MARKDOWN : HOME_MARKDOWN;
       res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
@@ -3375,6 +3389,11 @@ for (const slug of ['about', 'contact', 'terms', 'privacy']) {
   app.get('/' + slug, (req, res) => {
     res.vary('Accept');
     res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader(
+      'Link',
+      '<https://app.fullpremiumtvcl.com/llms.txt>; rel="describedby"; type="text/plain", ' +
+      `<https://app.fullpremiumtvcl.com/${slug}>; rel="alternate"; type="text/markdown"`
+    );
     if (wantsMarkdown(req)) {
       res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
       return res.status(200).send(STATIC_PAGE_MARKDOWN[slug]);

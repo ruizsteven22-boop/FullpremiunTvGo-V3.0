@@ -1,0 +1,18 @@
+# Full Premium TvGo
+
+> Full Premium TvGo (TVGOPLAY) es una plataforma reproductora OTT para Smart TV Samsung Tizen, navegadores web modernos, Android e iOS, orientada a la reproducción de televisión en vivo, películas y series bajo demanda con activación remota por ID de pantalla y PIN.
+
+Full Premium TvGo es exclusivamente un software reproductor de medios y no aloja, transmite ni vende canales ni contenido protegido. Cada usuario gestiona sus propias listas o credenciales autorizadas desde el Portal de Gestión.
+
+## Páginas principales
+
+- [Aplicación Principal](https://app.fullpremiumtvcl.com/): Reproductor OTT web y Smart TV (soporta `Accept: text/markdown`).
+- [Portal de Gestión](https://app.fullpremiumtvcl.com/client.html): Activación de pantallas mediante ID y PIN fijo, asignación de listas y gestión de licencias anuales.
+- [Acerca de](https://app.fullpremiumtvcl.com/about): Información institucional, capacidades de la plataforma y naturaleza del reproductor.
+- [Contacto y Soporte](https://app.fullpremiumtvcl.com/contact): Canales oficiales de atención en español (WhatsApp +56 9 7942 9123 y correo activaciones@app.fullpremiumtvcl.com).
+
+## Documentación legal y técnica
+
+- [Términos y Condiciones](https://app.fullpremiumtvcl.com/terms): Condiciones de uso del reproductor, licencias por dispositivo y responsabilidades del usuario.
+- [Política de Privacidad](https://app.fullpremiumtvcl.com/privacy): Tratamiento de datos técnicos de pantalla, preferencias sincronizadas y canal para eliminación de datos.
+- [Sitemap XML](https://app.fullpremiumtvcl.com/sitemap.xml): Índice estructurado de las páginas públicas del sitio.

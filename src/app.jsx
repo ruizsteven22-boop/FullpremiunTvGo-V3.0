@@ -1,4 +1,4 @@
-const { useState, useEffect, useRef, useMemo } = React;
+const { useState, useEffect, useRef, useMemo } = (typeof React !== 'undefined' && React) ? React : {};
 
 const OFFICIAL_SERVER_HOST = 'http://st.xn--aejo-gqa.de:80';
 
@@ -779,7 +779,13 @@ function App() {
   const [tvPlatform] = useState(detectTvPlatform);
   const isSmartTv = tvPlatform !== 'WEB';
   const [deviceId] = useState(getOrCreateDeviceId);
-  const [devicePin, setDevicePin] = useState(() => localStorage.getItem('tvgo_device_pin') || '----');
+  const [devicePin, setDevicePin] = useState(() => {
+    try {
+      return localStorage.getItem('tvgo_device_pin') || '----';
+    } catch (_) {
+      return '----';
+    }
+  });
   const [deviceAccess, setDeviceAccess] = useState({ allowed: true, status: 'TRIAL', daysLeft: 12 });
 
   const [adminNotice, setAdminNotice] = useState(null);
@@ -1202,7 +1208,7 @@ function App() {
       }
       if (data.devicePin) {
         setDevicePin(data.devicePin);
-        localStorage.setItem('tvgo_device_pin', data.devicePin);
+        try { localStorage.setItem('tvgo_device_pin', data.devicePin); } catch (_) {}
       }
       if (data.access) {
         setDeviceAccess(data.access);
@@ -1259,6 +1265,10 @@ function App() {
           keys.forEach((k) => window.caches.delete(k));
         }).catch(() => {});
       }
+    } catch (_) {}
+
+    try {
+      if (typeof window.__tvgoRegisterWebMcp === 'function') window.__tvgoRegisterWebMcp();
     } catch (_) {}
 
     registerTizenRemoteKeys();
@@ -1837,7 +1847,7 @@ function App() {
     if (e) e.stopPropagation();
     setFavorites(prev => {
       const updated = prev.includes(itemId) ? prev.filter(id => id !== itemId) : [...prev, itemId];
-      localStorage.setItem('tvgo_favorites', JSON.stringify(updated));
+      try { localStorage.setItem('tvgo_favorites', JSON.stringify(updated)); } catch (_) {}
       return updated;
     });
   };
@@ -2632,6 +2642,8 @@ function App() {
               </div>
 
               <form
+                action="/api/device/config"
+                method="get"
                 onSubmit={(e) => { e.preventDefault(); syncWithServer(true); }}
                 toolname="sync_device_screen"
                 tooldescription="Sincroniza y verifica el estado de activación y lista asignada de la pantalla actual de Full Premium TvGo."
@@ -5428,4 +5440,6 @@ function VideoPlayer({
   );
 }
 
-ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+if (typeof React !== 'undefined' && typeof ReactDOM !== 'undefined' && document.getElementById('root')) {
+  ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+}

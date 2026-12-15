@@ -85,23 +85,27 @@
   <script>
     (function () {
       function applyAutoScale() {
-        var w = window.innerWidth || document.documentElement.clientWidth || 1280;
-        var h = window.innerHeight || document.documentElement.clientHeight || 720;
-        var px;
-        if (w < 768) {
-          px = Math.max(13, Math.min(15.5, w / 26));
-        } else {
-          var isTvUa = /tizen|smart-tv|smarttv|web0s|webos|netcast|aft|bravia|googletv|android tv|viera/i.test(navigator.userAgent || '');
-          var scale = Math.min(w / 1280, h / 720);
-          var base = isTvUa ? 15.5 : 14.5;
-          var minPx = isTvUa ? 13.5 : 12.5;
-          px = Math.max(minPx, Math.min(38, base * scale));
-        }
-        document.documentElement.style.fontSize = (Math.round(px * 10) / 10) + 'px';
+        try {
+          var w = window.innerWidth || document.documentElement.clientWidth || 1280;
+          var h = window.innerHeight || document.documentElement.clientHeight || 720;
+          var px;
+          if (w < 768) {
+            px = Math.max(13, Math.min(15.5, w / 26));
+          } else {
+            var isTvUa = /tizen|smart-tv|smarttv|web0s|webos|netcast|aft|bravia|googletv|android tv|viera/i.test(navigator.userAgent || '');
+            var scale = Math.min(w / 1280, h / 720);
+            var base = isTvUa ? 15.5 : 14.5;
+            var minPx = isTvUa ? 13.5 : 12.5;
+            px = Math.max(minPx, Math.min(38, base * scale));
+          }
+          document.documentElement.style.fontSize = (Math.round(px * 10) / 10) + 'px';
+        } catch (_) {}
       }
-      applyAutoScale();
-      window.addEventListener('resize', applyAutoScale);
-      window.addEventListener('orientationchange', applyAutoScale);
+      try {
+        applyAutoScale();
+        window.addEventListener('resize', applyAutoScale);
+        window.addEventListener('orientationchange', applyAutoScale);
+      } catch (_) {}
     })();
   </script>
   <style>
@@ -187,6 +191,10 @@
   </script>
   <script id="tvgo-webmcp">
     (function () {
+      function mcpResult(payload) {
+        return { content: [{ type: 'text', text: JSON.stringify(payload) }] };
+      }
+
       var tools = [
         {
           name: 'get_platform_info',
@@ -197,7 +205,7 @@
             additionalProperties: false
           },
           execute: function () {
-            return {
+            return mcpResult({
               name: 'Full Premium TvGo',
               alternateName: 'TVGOPLAY',
               description: 'Plataforma reproductora OTT para Smart TV, móvil y web con canales en vivo, películas y series bajo demanda.',
@@ -215,7 +223,7 @@
                 whatsapp: '+56979429123',
                 email: 'activaciones@app.fullpremiumtvcl.com'
               }
-            };
+            });
           }
         },
         {
@@ -235,27 +243,27 @@
           execute: function (args) {
             var id = args && args.deviceId ? String(args.deviceId).trim().toUpperCase() : '';
             if (!id || id.length < 4 || id.length > 64) {
-              return { ok: false, error: 'deviceId inválido' };
+              return mcpResult({ ok: false, error: 'deviceId inválido' });
             }
             return fetch('/api/device/config?deviceId=' + encodeURIComponent(id))
               .then(function (res) {
                 return res.json().then(function (data) {
                   if (!res.ok) {
-                    return { ok: false, status: res.status, error: (data && data.error) || 'Error al consultar dispositivo' };
+                    return mcpResult({ ok: false, status: res.status, error: (data && data.error) || 'Error al consultar dispositivo' });
                   }
                   var acc = (data && data.access) || {};
-                  return {
+                  return mcpResult({
                     ok: true,
                     deviceId: id,
                     serverVersion: (data && data.serverVersion) || null,
                     hasPlaylist: Boolean(data && data.hasPlaylist),
                     accessStatus: acc.status || null,
                     daysLeft: typeof acc.daysLeft === 'number' ? acc.daysLeft : null
-                  };
+                  });
                 });
               })
               .catch(function (err) {
-                return { ok: false, error: (err && err.message) || 'Error de red' };
+                return mcpResult({ ok: false, error: (err && err.message) || 'Error de red' });
               });
           }
         },
@@ -268,14 +276,14 @@
             additionalProperties: false
           },
           execute: function () {
-            return {
+            return mcpResult({
               whatsapp: '+56 9 7942 9123',
               whatsappUrl: 'https://wa.me/56979429123',
               email: 'activaciones@app.fullpremiumtvcl.com',
               portalUrl: 'https://app.fullpremiumtvcl.com/client.html',
               contactPageUrl: 'https://app.fullpremiumtvcl.com/contact',
               language: 'es'
-            };
+            });
           }
         }
       ];
@@ -304,7 +312,13 @@
         } catch (_) {}
       }
 
+      if (typeof window !== 'undefined') {
+        window.__tvgoRegisterWebMcp = registerWebMcpTools;
+      }
       registerWebMcpTools();
+      if (typeof setTimeout === 'function') {
+        try { setTimeout(registerWebMcpTools, 0); } catch (_) {}
+      }
       if (typeof document !== 'undefined' && document.addEventListener) {
         document.addEventListener('DOMContentLoaded', registerWebMcpTools);
       }
@@ -329,7 +343,7 @@
       </section>
       <section>
         <h2>Consultar estado de pantalla</h2>
-        <form action="/api/device/config" method="get" toolname="check_device_status" tooldescription="Consulta el estado de activación y configuración de una pantalla Full Premium TvGo mediante su ID de dispositivo (por ejemplo TVGO-XXXX-XXXX).">
+        <form action="/api/device/config" method="get" toolname="check_device_status" tooldescription="Consulta el estado de activación y configuración de una pantalla Full Premium TvGo mediante su ID de dispositivo (por ejemplo TVGO-XXXX-XXXX)." toolautosubmit="">
           <label for="tvgo-device-id">ID de Pantalla</label>
           <input id="tvgo-device-id" name="deviceId" type="text" required placeholder="TVGO-XXXX-XXXX" toolparamtitle="ID de dispositivo" toolparamdescription="Identificador único de la pantalla en formato TVGO-XXXX-XXXX" />
           <button type="submit">Consultar estado</button>

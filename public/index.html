@@ -70,6 +70,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1730'/%3E%3Ctext x='50%25' y='56%25' dominant-baseline='middle' text-anchor='middle' font-family='sans-serif' font-weight='900' font-size='28' fill='%2338bdf8'%3ETV%3C/text%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
@@ -177,6 +178,118 @@
           }
           return this.split(str).join(newStr);
         };
+      }
+    })();
+  </script>
+  <script id="tvgo-webmcp">
+    (function () {
+      function registerWebMcpTools() {
+        try {
+          if (window.__tvgoWebMcpRegistered) return;
+          if (typeof navigator === 'undefined' || !navigator.modelContext || typeof navigator.modelContext.registerTool !== 'function') return;
+          window.__tvgoWebMcpRegistered = true;
+
+          navigator.modelContext.registerTool({
+            name: 'get_platform_info',
+            description: 'Devuelve información oficial sobre Full Premium TvGo, plataformas compatibles, canales de soporte y enlaces institucionales.',
+            inputSchema: {
+              type: 'object',
+              properties: {},
+              additionalProperties: false
+            },
+            execute: function () {
+              return {
+                name: 'Full Premium TvGo',
+                alternateName: 'TVGOPLAY',
+                description: 'Plataforma reproductora OTT para Smart TV, móvil y web con canales en vivo, películas y series bajo demanda.',
+                supportedPlatforms: ['Samsung Tizen Smart TV', 'Web', 'Android', 'iOS'],
+                urls: {
+                  home: 'https://app.fullpremiumtvcl.com/',
+                  portal: 'https://app.fullpremiumtvcl.com/client.html',
+                  about: 'https://app.fullpremiumtvcl.com/about',
+                  contact: 'https://app.fullpremiumtvcl.com/contact',
+                  terms: 'https://app.fullpremiumtvcl.com/terms',
+                  privacy: 'https://app.fullpremiumtvcl.com/privacy',
+                  llms: 'https://app.fullpremiumtvcl.com/llms.txt'
+                },
+                support: {
+                  whatsapp: '+56979429123',
+                  email: 'activaciones@app.fullpremiumtvcl.com'
+                }
+              };
+            }
+          });
+
+          navigator.modelContext.registerTool({
+            name: 'check_device_status',
+            description: 'Consulta el estado público de activación y configuración de una pantalla de Full Premium TvGo usando su deviceId (por ejemplo TVGO-XXXX-XXXX).',
+            inputSchema: {
+              type: 'object',
+              properties: {
+                deviceId: {
+                  type: 'string',
+                  description: 'Identificador único de la pantalla, por ejemplo TVGO-X803-UNGO.'
+                }
+              },
+              required: ['deviceId'],
+              additionalProperties: false
+            },
+            execute: function (args) {
+              var id = args && args.deviceId ? String(args.deviceId).trim().toUpperCase() : '';
+              if (!id || id.length < 4 || id.length > 64) {
+                return { ok: false, error: 'deviceId inválido' };
+              }
+              return fetch('/api/device/config?deviceId=' + encodeURIComponent(id))
+                .then(function (res) {
+                  return res.json().then(function (data) {
+                    if (!res.ok) {
+                      return { ok: false, status: res.status, error: (data && data.error) || 'Error al consultar dispositivo' };
+                    }
+                    var acc = (data && data.access) || {};
+                    return {
+                      ok: true,
+                      deviceId: id,
+                      serverVersion: (data && data.serverVersion) || null,
+                      hasPlaylist: Boolean(data && data.hasPlaylist),
+                      accessStatus: acc.status || null,
+                      daysLeft: typeof acc.daysLeft === 'number' ? acc.daysLeft : null
+                    };
+                  });
+                })
+                .catch(function (err) {
+                  return { ok: false, error: (err && err.message) || 'Error de red' };
+                });
+            }
+          });
+
+          navigator.modelContext.registerTool({
+            name: 'get_support_contact',
+            description: 'Obtiene los canales oficiales de soporte técnico, activación de licencias y portal de gestión de Full Premium TvGo.',
+            inputSchema: {
+              type: 'object',
+              properties: {},
+              additionalProperties: false
+            },
+            execute: function () {
+              return {
+                whatsapp: '+56 9 7942 9123',
+                whatsappUrl: 'https://wa.me/56979429123',
+                email: 'activaciones@app.fullpremiumtvcl.com',
+                portalUrl: 'https://app.fullpremiumtvcl.com/client.html',
+                contactPageUrl: 'https://app.fullpremiumtvcl.com/contact',
+                language: 'es'
+              };
+            }
+          });
+        } catch (_) {}
+      }
+
+      registerWebMcpTools();
+      if (typeof document !== 'undefined' && document.addEventListener) {
+        document.addEventListener('DOMContentLoaded', registerWebMcpTools);
+      }
+      if (typeof window !== 'undefined' && window.addEventListener) {
+        window.addEventListener('load', registerWebMcpTools);
       }
     })();
   </script>

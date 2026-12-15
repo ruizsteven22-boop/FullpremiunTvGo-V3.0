@@ -3234,9 +3234,19 @@ app.use((req, res, next) => {
 
 app.use(express.static(PUBLIC_DIR, { index: 'index.html', etag: false, lastModified: false }));
 
-app.use((_req, res) => {
+app.use((req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-  res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
+  if (req.path.startsWith('/api/')) {
+    return res.status(404).json({ error: 'Not Found' });
+  }
+  res.status(404).type('text/html; charset=utf-8').send(
+    '<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8" />' +
+    '<meta name="viewport" content="width=device-width, initial-scale=1.0" />' +
+    '<meta name="robots" content="noindex" />' +
+    '<title>404 — Página no encontrada | Full Premium TvGo</title>' +
+    '<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#060811;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;text-align:center;padding:24px}main{max-width:460px}h1{font-size:3rem;margin:0 0 8px;color:#38bdf8}p{color:#94a3b8;line-height:1.5;margin:0 0 20px}a{display:inline-block;padding:10px 20px;border-radius:8px;background:#0284c7;color:#fff;text-decoration:none;font-weight:600}</style>' +
+    '</head><body><main><h1>404</h1><p>La página solicitada no existe en Full Premium TvGo.</p><a href="/">Volver al inicio</a></main></body></html>'
+  );
 });
 
 async function prewarmActiveDeviceCatalogs() {

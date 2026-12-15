@@ -2631,14 +2631,21 @@ function App() {
                 </ol>
               </div>
 
-              <button
-                autoFocus
-                onClick={() => syncWithServer(true)}
-                disabled={loading}
-                className="w-full py-3 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 text-slate-950 font-black text-sm shadow-xl transition flex items-center justify-center gap-2"
+              <form
+                onSubmit={(e) => { e.preventDefault(); syncWithServer(true); }}
+                toolname="sync_device_screen"
+                tooldescription="Sincroniza y verifica el estado de activación y lista asignada de la pantalla actual de Full Premium TvGo."
               >
-                <span>🔄</span> {loading ? loadingStatus : 'Sincronizar y Entrar'}
-              </button>
+                <input type="hidden" name="deviceId" value={deviceId} />
+                <button
+                  autoFocus
+                  type="submit"
+                  disabled={loading}
+                  className="w-full py-3 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 text-slate-950 font-black text-sm shadow-xl transition flex items-center justify-center gap-2"
+                >
+                  <span>🔄</span> {loading ? loadingStatus : 'Sincronizar y Entrar'}
+                </button>
+              </form>
 
               <div className="text-center text-[0.72rem] text-slate-400 space-y-1.5">
                 <div>

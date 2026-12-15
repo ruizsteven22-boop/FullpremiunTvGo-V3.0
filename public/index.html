@@ -187,104 +187,120 @@
   </script>
   <script id="tvgo-webmcp">
     (function () {
+      var tools = [
+        {
+          name: 'get_platform_info',
+          description: 'Devuelve información oficial sobre Full Premium TvGo, plataformas compatibles, canales de soporte y enlaces institucionales.',
+          inputSchema: {
+            type: 'object',
+            properties: {},
+            additionalProperties: false
+          },
+          execute: function () {
+            return {
+              name: 'Full Premium TvGo',
+              alternateName: 'TVGOPLAY',
+              description: 'Plataforma reproductora OTT para Smart TV, móvil y web con canales en vivo, películas y series bajo demanda.',
+              supportedPlatforms: ['Samsung Tizen Smart TV', 'Web', 'Android', 'iOS'],
+              urls: {
+                home: 'https://app.fullpremiumtvcl.com/',
+                portal: 'https://app.fullpremiumtvcl.com/client.html',
+                about: 'https://app.fullpremiumtvcl.com/about',
+                contact: 'https://app.fullpremiumtvcl.com/contact',
+                terms: 'https://app.fullpremiumtvcl.com/terms',
+                privacy: 'https://app.fullpremiumtvcl.com/privacy',
+                llms: 'https://app.fullpremiumtvcl.com/llms.txt'
+              },
+              support: {
+                whatsapp: '+56979429123',
+                email: 'activaciones@app.fullpremiumtvcl.com'
+              }
+            };
+          }
+        },
+        {
+          name: 'check_device_status',
+          description: 'Consulta el estado público de activación y configuración de una pantalla de Full Premium TvGo usando su deviceId (por ejemplo TVGO-XXXX-XXXX).',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              deviceId: {
+                type: 'string',
+                description: 'Identificador único de la pantalla, por ejemplo TVGO-X803-UNGO.'
+              }
+            },
+            required: ['deviceId'],
+            additionalProperties: false
+          },
+          execute: function (args) {
+            var id = args && args.deviceId ? String(args.deviceId).trim().toUpperCase() : '';
+            if (!id || id.length < 4 || id.length > 64) {
+              return { ok: false, error: 'deviceId inválido' };
+            }
+            return fetch('/api/device/config?deviceId=' + encodeURIComponent(id))
+              .then(function (res) {
+                return res.json().then(function (data) {
+                  if (!res.ok) {
+                    return { ok: false, status: res.status, error: (data && data.error) || 'Error al consultar dispositivo' };
+                  }
+                  var acc = (data && data.access) || {};
+                  return {
+                    ok: true,
+                    deviceId: id,
+                    serverVersion: (data && data.serverVersion) || null,
+                    hasPlaylist: Boolean(data && data.hasPlaylist),
+                    accessStatus: acc.status || null,
+                    daysLeft: typeof acc.daysLeft === 'number' ? acc.daysLeft : null
+                  };
+                });
+              })
+              .catch(function (err) {
+                return { ok: false, error: (err && err.message) || 'Error de red' };
+              });
+          }
+        },
+        {
+          name: 'get_support_contact',
+          description: 'Obtiene los canales oficiales de soporte técnico, activación de licencias y portal de gestión de Full Premium TvGo.',
+          inputSchema: {
+            type: 'object',
+            properties: {},
+            additionalProperties: false
+          },
+          execute: function () {
+            return {
+              whatsapp: '+56 9 7942 9123',
+              whatsappUrl: 'https://wa.me/56979429123',
+              email: 'activaciones@app.fullpremiumtvcl.com',
+              portalUrl: 'https://app.fullpremiumtvcl.com/client.html',
+              contactPageUrl: 'https://app.fullpremiumtvcl.com/contact',
+              language: 'es'
+            };
+          }
+        }
+      ];
+
+      function registerIntoContext(ctx, flagKey) {
+        if (!ctx || window[flagKey]) return;
+        if (typeof ctx.registerTool === 'function') {
+          window[flagKey] = true;
+          for (var i = 0; i < tools.length; i++) {
+            try { ctx.registerTool(tools[i]); } catch (_) {}
+          }
+        } else if (typeof ctx.provideContext === 'function') {
+          window[flagKey] = true;
+          try { ctx.provideContext({ tools: tools }); } catch (_) {}
+        }
+      }
+
       function registerWebMcpTools() {
         try {
-          if (window.__tvgoWebMcpRegistered) return;
-          if (typeof navigator === 'undefined' || !navigator.modelContext || typeof navigator.modelContext.registerTool !== 'function') return;
-          window.__tvgoWebMcpRegistered = true;
-
-          navigator.modelContext.registerTool({
-            name: 'get_platform_info',
-            description: 'Devuelve información oficial sobre Full Premium TvGo, plataformas compatibles, canales de soporte y enlaces institucionales.',
-            inputSchema: {
-              type: 'object',
-              properties: {},
-              additionalProperties: false
-            },
-            execute: function () {
-              return {
-                name: 'Full Premium TvGo',
-                alternateName: 'TVGOPLAY',
-                description: 'Plataforma reproductora OTT para Smart TV, móvil y web con canales en vivo, películas y series bajo demanda.',
-                supportedPlatforms: ['Samsung Tizen Smart TV', 'Web', 'Android', 'iOS'],
-                urls: {
-                  home: 'https://app.fullpremiumtvcl.com/',
-                  portal: 'https://app.fullpremiumtvcl.com/client.html',
-                  about: 'https://app.fullpremiumtvcl.com/about',
-                  contact: 'https://app.fullpremiumtvcl.com/contact',
-                  terms: 'https://app.fullpremiumtvcl.com/terms',
-                  privacy: 'https://app.fullpremiumtvcl.com/privacy',
-                  llms: 'https://app.fullpremiumtvcl.com/llms.txt'
-                },
-                support: {
-                  whatsapp: '+56979429123',
-                  email: 'activaciones@app.fullpremiumtvcl.com'
-                }
-              };
-            }
-          });
-
-          navigator.modelContext.registerTool({
-            name: 'check_device_status',
-            description: 'Consulta el estado público de activación y configuración de una pantalla de Full Premium TvGo usando su deviceId (por ejemplo TVGO-XXXX-XXXX).',
-            inputSchema: {
-              type: 'object',
-              properties: {
-                deviceId: {
-                  type: 'string',
-                  description: 'Identificador único de la pantalla, por ejemplo TVGO-X803-UNGO.'
-                }
-              },
-              required: ['deviceId'],
-              additionalProperties: false
-            },
-            execute: function (args) {
-              var id = args && args.deviceId ? String(args.deviceId).trim().toUpperCase() : '';
-              if (!id || id.length < 4 || id.length > 64) {
-                return { ok: false, error: 'deviceId inválido' };
-              }
-              return fetch('/api/device/config?deviceId=' + encodeURIComponent(id))
-                .then(function (res) {
-                  return res.json().then(function (data) {
-                    if (!res.ok) {
-                      return { ok: false, status: res.status, error: (data && data.error) || 'Error al consultar dispositivo' };
-                    }
-                    var acc = (data && data.access) || {};
-                    return {
-                      ok: true,
-                      deviceId: id,
-                      serverVersion: (data && data.serverVersion) || null,
-                      hasPlaylist: Boolean(data && data.hasPlaylist),
-                      accessStatus: acc.status || null,
-                      daysLeft: typeof acc.daysLeft === 'number' ? acc.daysLeft : null
-                    };
-                  });
-                })
-                .catch(function (err) {
-                  return { ok: false, error: (err && err.message) || 'Error de red' };
-                });
-            }
-          });
-
-          navigator.modelContext.registerTool({
-            name: 'get_support_contact',
-            description: 'Obtiene los canales oficiales de soporte técnico, activación de licencias y portal de gestión de Full Premium TvGo.',
-            inputSchema: {
-              type: 'object',
-              properties: {},
-              additionalProperties: false
-            },
-            execute: function () {
-              return {
-                whatsapp: '+56 9 7942 9123',
-                whatsappUrl: 'https://wa.me/56979429123',
-                email: 'activaciones@app.fullpremiumtvcl.com',
-                portalUrl: 'https://app.fullpremiumtvcl.com/client.html',
-                contactPageUrl: 'https://app.fullpremiumtvcl.com/contact',
-                language: 'es'
-              };
-            }
-          });
+          if (typeof navigator !== 'undefined' && navigator.modelContext) {
+            registerIntoContext(navigator.modelContext, '__tvgoWebMcpNav');
+          }
+          if (typeof document !== 'undefined' && document.modelContext) {
+            registerIntoContext(document.modelContext, '__tvgoWebMcpDoc');
+          }
         } catch (_) {}
       }
 
@@ -310,6 +326,14 @@
       <section>
         <h2>Gestión de dispositivos</h2>
         <p>Administra pantallas, activaciones y listas de reproducción desde el <a href="/client.html">Portal de Gestión</a>.</p>
+      </section>
+      <section>
+        <h2>Consultar estado de pantalla</h2>
+        <form action="/api/device/config" method="get" toolname="check_device_status" tooldescription="Consulta el estado de activación y configuración de una pantalla Full Premium TvGo mediante su ID de dispositivo (por ejemplo TVGO-XXXX-XXXX).">
+          <label for="tvgo-device-id">ID de Pantalla</label>
+          <input id="tvgo-device-id" name="deviceId" type="text" required placeholder="TVGO-XXXX-XXXX" toolparamtitle="ID de dispositivo" toolparamdescription="Identificador único de la pantalla en formato TVGO-XXXX-XXXX" />
+          <button type="submit">Consultar estado</button>
+        </form>
       </section>
       <footer style="margin-top:32px;padding-top:16px;border-top:1px solid #1e293b">
         <nav aria-label="Información institucional y legal" style="display:flex;flex-wrap:wrap;gap:14px">

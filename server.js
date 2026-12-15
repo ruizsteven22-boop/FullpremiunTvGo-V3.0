@@ -3465,6 +3465,7 @@ function wantsMarkdown(req) {
 app.use((req, res, next) => {
   if (req.path === '/' || req.path === '/index.html' || req.path === '/client.html') {
     res.vary('Accept');
+    res.setHeader('Origin-Agent-Cluster', '?1');
     if (req.path === '/' || req.path === '/index.html') {
       res.setHeader(
         'Link',
@@ -3547,6 +3548,7 @@ const STATIC_PAGE_MARKDOWN = {
 for (const slug of ['about', 'contact', 'terms', 'privacy']) {
   app.get('/' + slug, (req, res) => {
     res.vary('Accept');
+    res.setHeader('Origin-Agent-Cluster', '?1');
     res.setHeader('Cache-Control', 'public, max-age=3600');
     res.setHeader(
       'Link',

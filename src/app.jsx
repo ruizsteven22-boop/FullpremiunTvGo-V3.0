@@ -2223,9 +2223,9 @@ function App() {
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
-              <span className="text-sm sm:text-base font-black tracking-tight text-white whitespace-nowrap">
+              <h1 className="text-sm sm:text-base font-black tracking-tight text-white whitespace-nowrap">
                 Full Premium <span className="text-cyan-300">TvGo</span>
-              </span>
+              </h1>
               <span className="px-1.5 py-0.2 rounded bg-cyan-500/20 border border-cyan-400/40 text-[0.6rem] font-mono font-black text-cyan-300">
                 v{APP_VERSION}
               </span>
@@ -2656,9 +2656,9 @@ function App() {
                 </div>
                 <div className="leading-tight">
                   <div className="flex items-center gap-1.5">
-                    <span className="text-base sm:text-lg font-black tracking-tight text-white whitespace-nowrap">
+                    <h1 className="text-base sm:text-lg font-black tracking-tight text-white whitespace-nowrap">
                       TVGO<span className="text-cyan-300 font-semibold">PLAY</span>
-                    </span>
+                    </h1>
                     <span className="px-1.5 py-0.5 rounded bg-cyan-400/20 border border-cyan-300/40 text-[0.65rem] font-mono font-black text-cyan-200">
                       v{APP_VERSION}
                     </span>

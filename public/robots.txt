@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /proxy
+Disallow: /panel-control-privado-xyz.html
+
+Sitemap: https://app.fullpremiumtvcl.com/sitemap.xml

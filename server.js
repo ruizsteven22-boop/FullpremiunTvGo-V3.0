@@ -3210,6 +3210,18 @@ app.get('/panel-control-privado-xyz.html', (_req, res) => {
   res.status(404).type('text/plain').send('Not Found');
 });
 
+app.get('/sitemap.xml', (_req, res) => {
+  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.sendFile(path.join(PUBLIC_DIR, 'sitemap.xml'));
+});
+
+app.get('/robots.txt', (_req, res) => {
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.sendFile(path.join(PUBLIC_DIR, 'robots.txt'));
+});
+
 // 10. ARCHIVOS ESTÁTICOS (SIN CACHÉ EN HTML/SW PARA ACTUALIZACIÓN INMEDIATA EN SMART TV)
 app.use((req, res, next) => {
   if (req.path === '/' || req.path.endsWith('.html') || req.path === '/sw.js' || req.path === '/app.bundle.js' || req.path === '/app.css') {

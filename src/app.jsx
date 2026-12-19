@@ -982,7 +982,7 @@ function App() {
     else enterFullscreen();
   };
 
-  const APP_VERSION = '6.11';
+  const APP_VERSION = '6.12';
   const connectingRef = useRef(false);
 
   const fetchJsonViaProxy = async (actionUrl, retries = 2) => {
@@ -3858,6 +3858,19 @@ function VideoPlayer({
   const [statusNote, setStatusNote] = useState('Conectando señal...');
   const [errorDetail, setErrorDetail] = useState('');
   const [needsUnmute, setNeedsUnmute] = useState(false);
+  const [pcVolume, setPcVolume] = useState(() => {
+    try {
+      const saved = parseFloat(localStorage.getItem('tvgo_pc_volume'));
+      if (Number.isFinite(saved) && saved >= 0 && saved <= 1) return saved;
+    } catch (_) {}
+    return 1;
+  });
+  const [isMutedUi, setIsMutedUi] = useState(false);
+  const userVolumeRef = useRef(pcVolume);
+  const userMutedRef = useRef(false);
+  const autoMutedByPolicyRef = useRef(false);
+  const audioCtxRef = useRef(null);
+  userVolumeRef.current = pcVolume;
   const [audioTracks, setAudioTracks] = useState([]);
   const [selectedAudioTrack, setSelectedAudioTrack] = useState(0);
   const [useFhdCompat, setUseFhdCompat] = useState(true);
@@ -4021,15 +4034,31 @@ function VideoPlayer({
 
   const attemptPlay = (video) => {
     if (!video) return;
+    const targetVol = isSmartTv ? 1.0 : (userVolumeRef.current > 0 ? userVolumeRef.current : 1.0);
+    try {
+      video.volume = targetVol;
+      video.muted = !isSmartTv && userMutedRef.current;
+    } catch (_) {}
     const p = video.play();
     if (p && p.then) {
       p.then(() => {
         setStatus('PLAYING');
         setIsPaused(false);
+        if (video.muted && !userMutedRef.current) {
+          autoMutedByPolicyRef.current = true;
+          setNeedsUnmute(true);
+          setIsMutedUi(true);
+        } else {
+          autoMutedByPolicyRef.current = false;
+          setNeedsUnmute(false);
+          setIsMutedUi(Boolean(video.muted || video.volume === 0));
+        }
       }).catch((err) => {
         if (err && err.name === 'NotAllowedError') {
+          autoMutedByPolicyRef.current = true;
           video.muted = true;
           setNeedsUnmute(true);
+          setIsMutedUi(true);
           const p2 = video.play();
           if (p2 && p2.then) {
             p2.then(() => {
@@ -4131,8 +4160,8 @@ function VideoPlayer({
     setNeedsUnmute(false);
     setStatusNote(seekOffsetSec > 0 ? `Saltando a ${formatDuration(seekOffsetSec)}...` : (needsTranscode ? 'Optimizando video para tu Smart TV...' : 'Conectando señal...'));
 
-    video.muted = false;
-    video.volume = 1.0;
+    video.volume = isSmartTv ? 1.0 : (userVolumeRef.current > 0 ? userVolumeRef.current : 1.0);
+    video.muted = !isSmartTv && userMutedRef.current;
 
     const startParams = new URLSearchParams({
       url: targetUrlToPlay,
@@ -4218,8 +4247,23 @@ function VideoPlayer({
           hls.loadSource(fullPlaylistUrl);
           hls.attachMedia(video);
 
+          const ensureHlsAudioTrack = () => {
+            try {
+              if (hls.audioTracks && hls.audioTracks.length > 0 && hls.audioTrack < 0) {
+                hls.audioTrack = 0;
+              }
+            } catch (_) {}
+          };
+
+          hls.on(window.Hls.Events.AUDIO_TRACKS_UPDATED, () => {
+            if (!controller.signal.aborted) {
+              ensureHlsAudioTrack();
+            }
+          });
+
           hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
             if (!controller.signal.aborted) {
+              ensureHlsAudioTrack();
               video.playbackRate = playbackRate;
               attemptPlay(video);
             }
@@ -4298,6 +4342,25 @@ function VideoPlayer({
       setStatus('PLAYING');
       setIsPaused(false);
       setEndedNextPrompt(false);
+      if (video.muted && !userMutedRef.current) {
+        autoMutedByPolicyRef.current = true;
+        setNeedsUnmute(true);
+        setIsMutedUi(true);
+      }
+    };
+    const handleVolumeChange = () => {
+      const mutedNow = Boolean(video.muted || video.volume === 0);
+      setIsMutedUi(mutedNow);
+      if (!video.muted && video.volume > 0) {
+        autoMutedByPolicyRef.current = false;
+        setNeedsUnmute(false);
+        if (!isSmartTv) {
+          const v = Math.max(0, Math.min(1, video.volume));
+          userVolumeRef.current = v;
+          setPcVolume(v);
+          try { localStorage.setItem('tvgo_pc_volume', String(v)); } catch (_) {}
+        }
+      }
     };
     const handlePause = () => {
       setIsPaused(true);
@@ -4358,6 +4421,7 @@ function VideoPlayer({
     video.addEventListener('timeupdate', handleTimeUpdate);
     video.addEventListener('ended', handleEnded);
     video.addEventListener('error', handleError);
+    video.addEventListener('volumechange', handleVolumeChange);
 
     const handleUnload = () => cleanup();
     window.addEventListener('pagehide', handleUnload);
@@ -4373,6 +4437,7 @@ function VideoPlayer({
       video.removeEventListener('timeupdate', handleTimeUpdate);
       video.removeEventListener('ended', handleEnded);
       video.removeEventListener('error', handleError);
+      video.removeEventListener('volumechange', handleVolumeChange);
       window.removeEventListener('pagehide', handleUnload);
       window.removeEventListener('beforeunload', handleUnload);
     };
@@ -4486,14 +4551,113 @@ function VideoPlayer({
     showToast(`🔊 Audio Pista ${idx + 1} (recordado)`);
   };
 
+  const unlockAudioContext = () => {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!audioCtxRef.current) {
+        audioCtxRef.current = new AC();
+      }
+      if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+        const res = audioCtxRef.current.resume();
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+      }
+    } catch (_) {}
+  };
+
+  const applyUnmute = (showNotice = false) => {
+    const v = videoRef.current;
+    if (!v) return;
+    const nextVol = userVolumeRef.current > 0 ? userVolumeRef.current : 1.0;
+    userVolumeRef.current = nextVol;
+    userMutedRef.current = false;
+    autoMutedByPolicyRef.current = false;
+    try {
+      v.muted = false;
+      v.volume = nextVol;
+    } catch (_) {}
+    setPcVolume(nextVol);
+    setNeedsUnmute(false);
+    setIsMutedUi(false);
+    unlockAudioContext();
+    if (v.paused && activeStreamUrl) {
+      try {
+        const p = v.play();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch (_) {}
+    }
+    if (showNotice) showToast('🔊 Sonido activado');
+  };
+
   const handleUnmute = () => {
-    if (videoRef.current) {
-      videoRef.current.muted = false;
-      videoRef.current.volume = 1.0;
+    applyUnmute(false);
+  };
+
+  const toggleMute = () => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.muted || v.volume === 0 || autoMutedByPolicyRef.current) {
+      applyUnmute(true);
+    } else {
+      userMutedRef.current = true;
+      autoMutedByPolicyRef.current = false;
+      try { v.muted = true; } catch (_) {}
+      setIsMutedUi(true);
       setNeedsUnmute(false);
-      videoRef.current.play().catch(() => {});
+      showToast('🔇 Audio silenciado');
     }
   };
+
+  const handleVolumeChange = (nextVolRaw) => {
+    const nextVol = Math.max(0, Math.min(1, Number(nextVolRaw) || 0));
+    userVolumeRef.current = nextVol;
+    setPcVolume(nextVol);
+    try { localStorage.setItem('tvgo_pc_volume', String(nextVol)); } catch (_) {}
+    const v = videoRef.current;
+    if (v) {
+      try { v.volume = nextVol; } catch (_) {}
+      if (nextVol > 0) {
+        userMutedRef.current = false;
+        autoMutedByPolicyRef.current = false;
+        try { v.muted = false; } catch (_) {}
+        setNeedsUnmute(false);
+        setIsMutedUi(false);
+        unlockAudioContext();
+      } else {
+        userMutedRef.current = true;
+        try { v.muted = true; } catch (_) {}
+        setIsMutedUi(true);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (isSmartTv || (!needsUnmute && !autoMutedByPolicyRef.current)) return;
+    const onFirstGesture = () => {
+      applyUnmute(true);
+    };
+    window.addEventListener('pointerdown', onFirstGesture, true);
+    window.addEventListener('keydown', onFirstGesture, true);
+    return () => {
+      window.removeEventListener('pointerdown', onFirstGesture, true);
+      window.removeEventListener('keydown', onFirstGesture, true);
+    };
+  }, [isSmartTv, needsUnmute]);
+
+  useEffect(() => {
+    if (isSmartTv) return;
+    const onPcMuteKey = (e) => {
+      const tag = e.target && e.target.tagName ? String(e.target.tagName).toLowerCase() : '';
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (e.key === 'm' || e.key === 'M') {
+        if (!videoRef.current || !activeStreamUrl) return;
+        e.preventDefault();
+        toggleMute();
+      }
+    };
+    window.addEventListener('keydown', onPcMuteKey);
+    return () => window.removeEventListener('keydown', onPcMuteKey);
+  }, [isSmartTv, activeStreamUrl]);
 
   useEffect(() => {
     if (!isFullscreen) return;
@@ -4646,7 +4810,6 @@ function VideoPlayer({
             ref={videoRef}
             controls={!isSmartTv && !isLiveMode && !isFullscreen}
             playsInline
-            autoPlay
             className={`${isFullscreen ? 'w-full h-full bg-black' : 'absolute top-0 left-0 w-full h-full'} ${aspectObj.cls} cursor-pointer`}
             onClick={() => {
               if (needsUnmute) {
@@ -4679,10 +4842,10 @@ function VideoPlayer({
 
           {needsUnmute && (
             <button
-              onClick={handleUnmute}
-              className="absolute top-16 right-4 z-40 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs shadow-2xl flex items-center gap-1.5 animate-bounce"
+              onClick={() => applyUnmute(true)}
+              className="absolute top-3 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs sm:text-sm shadow-2xl flex items-center gap-2 whitespace-nowrap border border-amber-200"
             >
-              <span>🔊 Activar sonido</span>
+              <span>🔇 Sonido silenciado — Clic para activar audio</span>
             </button>
           )}
 
@@ -4916,6 +5079,29 @@ function VideoPlayer({
                     >
                       📐 {aspectObj.label}
                     </button>
+                    {!isSmartTv && (
+                      <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/15 text-white">
+                        <button
+                          type="button"
+                          onClick={toggleMute}
+                          title={isMutedUi || pcVolume === 0 ? 'Activar audio (M)' : 'Silenciar (M)'}
+                          className="text-xs font-black hover:text-cyan-300"
+                        >
+                          {isMutedUi || pcVolume === 0 ? '🔇' : '🔊'}
+                        </button>
+                        <input
+                          type="range"
+                          min="0"
+                          max="1"
+                          step="0.05"
+                          value={isMutedUi ? 0 : pcVolume}
+                          onChange={(e) => handleVolumeChange(e.target.value)}
+                          aria-label="Volumen"
+                          className="w-20 accent-cyan-400 cursor-pointer"
+                        />
+                        <span className="text-[0.68rem] font-mono w-8 text-right">{isMutedUi ? '0%' : `${Math.round(pcVolume * 100)}%`}</span>
+                      </div>
+                    )}
                     {onToggleFavorite && (
                       <button
                         onClick={onToggleFavorite}
@@ -5296,6 +5482,29 @@ function VideoPlayer({
                     >
                       <span>⚡</span> Velocidad ({playbackRate}x)
                     </button>
+                    {!isSmartTv && (
+                      <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/10 text-white">
+                        <button
+                          type="button"
+                          onClick={toggleMute}
+                          title={isMutedUi || pcVolume === 0 ? 'Activar audio (M)' : 'Silenciar (M)'}
+                          className="text-xs font-black hover:text-cyan-300"
+                        >
+                          {isMutedUi || pcVolume === 0 ? '🔇' : '🔊'}
+                        </button>
+                        <input
+                          type="range"
+                          min="0"
+                          max="1"
+                          step="0.05"
+                          value={isMutedUi ? 0 : pcVolume}
+                          onChange={(e) => handleVolumeChange(e.target.value)}
+                          aria-label="Volumen"
+                          className="w-20 accent-cyan-400 cursor-pointer"
+                        />
+                        <span className="text-[0.68rem] font-mono w-8 text-right">{isMutedUi ? '0%' : `${Math.round(pcVolume * 100)}%`}</span>
+                      </div>
+                    )}
                     {(audioTracks.length > 1 || /dual/i.test(item?.title || '')) && (
                       <button
                         data-action="toggle-audio"
@@ -5398,6 +5607,39 @@ function VideoPlayer({
             >
               ✕
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* CONTROL DE VOLUMEN Y SILENCIO SOLO EN PC (MINIPANTALLA) */}
+      {!isFullscreen && !isSmartTv && item && (
+        <div className="rounded-xl bg-[#07152B]/90 border border-cyan-500/25 px-3 py-1.5 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={toggleMute}
+            className={`px-2.5 py-1 rounded-lg text-[0.72rem] font-black transition flex items-center gap-1.5 ${
+              isMutedUi || pcVolume === 0
+                ? 'bg-amber-400 hover:bg-amber-300 text-slate-950'
+                : 'bg-slate-800 hover:bg-slate-700 text-cyan-200'
+            }`}
+          >
+            <span>{isMutedUi || pcVolume === 0 ? '🔇' : '🔊'}</span>
+            <span>{isMutedUi || pcVolume === 0 ? 'Activar audio' : 'Audio activo'}</span>
+          </button>
+          <div className="flex items-center gap-2 flex-1 max-w-[180px]">
+            <input
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              value={isMutedUi ? 0 : pcVolume}
+              onChange={(e) => handleVolumeChange(e.target.value)}
+              aria-label="Volumen"
+              className="w-full accent-cyan-400 cursor-pointer"
+            />
+            <span className="text-[0.7rem] font-mono text-slate-300 w-9 text-right">
+              {isMutedUi ? '0%' : `${Math.round(pcVolume * 100)}%`}
+            </span>
           </div>
         </div>
       )}

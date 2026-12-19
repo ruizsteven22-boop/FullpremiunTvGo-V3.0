@@ -1,13 +1,13 @@
 {
   "name": "Full Premium TvGo",
-  "version": "6.11.0",
+  "version": "6.12.0",
   "description": "Servidor MCP informativo y de consulta pública de estado de pantallas para la plataforma OTT Full Premium TvGo.",
   "endpoint": "https://app.fullpremiumtvcl.com/mcp",
   "protocolVersion": "2025-06-18",
   "serverInfo": {
     "name": "full-premium-tvgo",
     "title": "Full Premium TvGo",
-    "version": "6.11.0"
+    "version": "6.12.0"
   },
   "transport": {
     "type": "streamable-http",

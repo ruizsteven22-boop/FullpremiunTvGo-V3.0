@@ -3205,11 +3205,6 @@ app.get('/api/hls/:sessionId/:file', (req, res) => {
   rs.pipe(res);
 });
 
-// Bloquear panel legado inseguro en public/
-app.get('/panel-control-privado-xyz.html', (_req, res) => {
-  res.status(404).type('text/plain').send('Not Found');
-});
-
 app.get('/sitemap.xml', (_req, res) => {
   res.setHeader('Content-Type', 'application/xml; charset=utf-8');
   res.setHeader('Cache-Control', 'public, max-age=3600');
